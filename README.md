@@ -22,4 +22,3 @@ npm run dev
 2. В GitHub откройте **Settings → Pages → Source** и выберите **GitHub Actions**.
 3. После push в ветку `main` (или `master`) проект автоматически соберётся с относительными путями (`base: './'`) и опубликуется из папки `dist/`.
 4. Если загружаете файлы вручную без Actions: выполните `npm install && npm run build` и публикуйте содержимое папки `dist/` (не исходный `index.html`).
-67
