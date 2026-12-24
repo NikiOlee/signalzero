@@ -12,7 +12,8 @@ import {
   resolveHistoricalEnemyUnit,
   type InfantryRoleId,
 } from './infantry';
-import { audio } from './audio';
+import { AudioSys } from './audio';
+import { getSettings, type GameSettings } from './settings';
 import { t } from './i18n';
 
 export type ScreenId = 'menu' | 'barracks' | 'role' | 'play' | 'pause' | 'end';
@@ -28,6 +29,7 @@ export interface SignalZeroEngine {
   resume: () => void;
   toMenu: () => void;
   refreshLang: () => void;
+  applySettings: (settings: GameSettings) => void;
   dispose: () => void;
 }
 
@@ -68,6 +70,42 @@ export function mountSignalZero(mount: HTMLElement, cb: EngineCallbacks): Signal
   const tabletFeedCam = new THREE.PerspectiveCamera(62, tabletCutscene.feedAspect, 0.2, 650);
   const infantryBattle = new InfantryBattleController(scene, world);
 
+  let settings: GameSettings = getSettings();
+
+  const applyQuality = (quality: GameSettings['graphicsQuality']) => {
+    if (isSoftwareGl) {
+      renderer.setPixelRatio(1);
+      return;
+    }
+    const maxDpr = window.devicePixelRatio || 1;
+    if (quality === 'low') {
+      renderer.setPixelRatio(Math.min(maxDpr, 0.85));
+      renderer.shadowMap.enabled = false;
+    } else if (quality === 'medium') {
+      renderer.setPixelRatio(Math.min(maxDpr, 1.25));
+      renderer.shadowMap.enabled = true;
+    } else {
+      renderer.setPixelRatio(Math.min(maxDpr, 2));
+      renderer.shadowMap.enabled = true;
+    }
+    renderer.setSize(window.innerWidth, window.innerHeight);
+  };
+
+  const applySettings = (next: GameSettings) => {
+    settings = { ...next };
+    AudioSys.applyVolumes({
+      masterVolume: settings.masterVolume,
+      musicVolume: settings.musicVolume,
+      sfxVolume: settings.sfxVolume,
+      engineVolume: settings.engineVolume,
+    });
+    AudioSys.setMusicEnabled(settings.musicEnabled);
+    applyQuality(settings.graphicsQuality);
+  };
+
+  applySettings(settings);
+  AudioSys.setMusicMode('menu');
+
   let screen: ScreenId = 'menu';
   let selectedRole: InfantryRoleId = 'soldier';
   let locked = false;
@@ -80,6 +118,7 @@ export function mountSignalZero(mount: HTMLElement, cb: EngineCallbacks): Signal
   let simTime = 0;
   let lastHudAt = -1;
   let matchEnded = false;
+  let tensionActive = false;
   let tabletUnitCounter = 1;
   let tabletPrevAlive = true;
   let tabletRotorTick = 0;
@@ -87,6 +126,11 @@ export function mountSignalZero(mount: HTMLElement, cb: EngineCallbacks): Signal
   let barracksDragging = false;
   let barracksYaw = 0;
   let barracksPitch = 0.08;
+  let menuDragging = false;
+  let menuYaw = 0.25;
+  let menuPitch = 0.22;
+  let menuDist = 112;
+  let menuAutoSpinPause = 0;
   let frameId = 0;
   let lastNow = performance.now();
   const keys: Record<string, boolean> = {};
@@ -164,7 +208,7 @@ export function mountSignalZero(mount: HTMLElement, cb: EngineCallbacks): Signal
         .join('');
       list.querySelectorAll<HTMLButtonElement>('[data-unit]').forEach((btn) => {
         btn.onclick = () => {
-          audio.uiClick();
+          AudioSys.uiClick();
           const id = btn.dataset.unit!;
           setSelectedBarracksUnitId(id);
           barracksShowcase.setUnit(id);
@@ -207,7 +251,7 @@ export function mountSignalZero(mount: HTMLElement, cb: EngineCallbacks): Signal
         <div class="inf-rc-gear">${gear.join(' · ')}</div>
       `;
       card.onclick = () => {
-        audio.uiClick();
+        AudioSys.uiClick();
         selectedRole = r.id;
         renderRoleGrid();
       };
@@ -216,37 +260,38 @@ export function mountSignalZero(mount: HTMLElement, cb: EngineCallbacks): Signal
   };
 
   const openBarracks = () => {
-    audio.init();
-    audio.resume();
-    audio.uiClick();
+    AudioSys.init();
+    AudioSys.resume();
+    AudioSys.uiClick();
     barracksShowcase.setUnit(getSelectedBarracksUnitId());
     setScreen('barracks');
     renderBarracksUi();
   };
 
   const closeBarracks = () => {
-    audio.uiClick();
+    AudioSys.uiClick();
     setScreen('menu');
   };
 
   const openRolePicker = () => {
-    audio.init();
-    audio.resume();
-    audio.uiClick();
+    AudioSys.init();
+    AudioSys.resume();
+    AudioSys.uiClick();
     setScreen('role');
     renderRoleGrid();
   };
 
   const closeRolePicker = () => {
-    audio.uiClick();
+    AudioSys.uiClick();
     setScreen('menu');
   };
 
   const deploy = () => {
-    audio.init();
-    audio.resume();
-    audio.uiClick();
-    audio.setMusic(true);
+    AudioSys.init();
+    AudioSys.resume();
+    AudioSys.uiClick();
+    tensionActive = false;
+    AudioSys.setMusicMode('battle');
     matchEnded = false;
     aiming = false;
     firing = false;
@@ -272,14 +317,15 @@ export function mountSignalZero(mount: HTMLElement, cb: EngineCallbacks): Signal
   };
 
   const resume = () => {
-    audio.uiClick();
+    AudioSys.uiClick();
     setScreen('play');
     tryLock();
   };
 
   const toMenu = () => {
-    audio.uiClick();
-    audio.setMusic(false);
+    AudioSys.uiClick();
+    tensionActive = false;
+    AudioSys.setMusicMode('menu');
     tabletCutscene.stop();
     hideTabletOverlays();
     infantryBattle.setExternalTakeoverMode(false);
@@ -349,6 +395,13 @@ export function mountSignalZero(mount: HTMLElement, cb: EngineCallbacks): Signal
       barracksDragging = true;
       return;
     }
+    if (screen === 'menu') {
+      if (e.button === 0) {
+        menuDragging = true;
+        menuAutoSpinPause = 3.0;
+      }
+      return;
+    }
     if (screen !== 'play' || tabletCutscene.isActive()) return;
     if (!locked) {
       tryLock();
@@ -364,6 +417,7 @@ export function mountSignalZero(mount: HTMLElement, cb: EngineCallbacks): Signal
 
   const onMouseUp = (e: MouseEvent) => {
     barracksDragging = false;
+    menuDragging = false;
     if (e.button === 0) firing = false;
     else if (e.button === 2) aiming = false;
   };
@@ -374,12 +428,24 @@ export function mountSignalZero(mount: HTMLElement, cb: EngineCallbacks): Signal
       barracksPitch = Math.max(-0.2, Math.min(0.45, barracksPitch + e.movementY * 0.004));
       return;
     }
+    if (screen === 'menu' && menuDragging) {
+      menuYaw -= e.movementX * 0.0055;
+      menuPitch = Math.max(0.08, Math.min(0.75, menuPitch + e.movementY * 0.004));
+      menuAutoSpinPause = 3.0;
+      return;
+    }
     if (screen !== 'play' || !locked || tabletCutscene.isActive()) return;
     const pCur = infantryBattle.getPlayerState();
     const scoped = Boolean(aiming && pCur && pCur.alive && pCur.role === 'sniper' && pCur.activeSlot === 'primary' && pCur.fireCd <= 0 && !pCur.reloading);
-    const sens = 0.0024 * (scoped ? 0.28 : aiming ? 0.58 : 1);
+    const sens = 0.0024 * settings.mouseSensitivity * (scoped ? 0.28 : aiming ? 0.58 : 1);
+    const ySign = settings.invertY ? 1 : -1;
     camYaw -= e.movementX * sens;
-    camPitch = Math.max(-0.68, Math.min(0.58, camPitch - e.movementY * sens));
+    camPitch = Math.max(-0.68, Math.min(0.58, camPitch + e.movementY * sens * ySign));
+  };
+
+  const onWheel = (e: WheelEvent) => {
+    if (screen !== 'menu') return;
+    menuDist = Math.max(58, Math.min(185, menuDist + e.deltaY * 0.08));
   };
 
   const onContextMenu = (e: MouseEvent) => e.preventDefault();
@@ -391,6 +457,7 @@ export function mountSignalZero(mount: HTMLElement, cb: EngineCallbacks): Signal
   renderer.domElement.addEventListener('mousedown', onMouseDown);
   window.addEventListener('mouseup', onMouseUp);
   window.addEventListener('mousemove', onMouseMove);
+  renderer.domElement.addEventListener('wheel', onWheel, { passive: true });
   renderer.domElement.addEventListener('contextmenu', onContextMenu);
 
   const scheduleNext = () => {
@@ -415,11 +482,17 @@ export function mountSignalZero(mount: HTMLElement, cb: EngineCallbacks): Signal
     }
 
     if (screen === 'menu' || screen === 'role') {
-      const a = simTime * 0.12;
-      camera.fov = 58;
+      if (menuAutoSpinPause > 0) menuAutoSpinPause = Math.max(0, menuAutoSpinPause - dt);
+      else menuYaw += dt * 0.065;
+      const horizR = Math.cos(menuPitch) * menuDist;
+      const camX = Math.sin(menuYaw) * horizR;
+      const camZ = Math.cos(menuYaw) * horizR;
+      const minY = world.heightAt(camX, camZ) + 4.5;
+      const camY = Math.max(minY, 8 + Math.sin(menuPitch) * menuDist * 0.78);
+      camera.fov = 56;
       camera.updateProjectionMatrix();
-      camera.position.set(Math.sin(a) * 18, 22, -108 + Math.cos(a) * 8);
-      camera.lookAt(0, 2, 10);
+      camera.position.set(camX, camY, camZ);
+      camera.lookAt(0, 2.5, 0);
       renderer.render(scene, camera);
       scheduleNext();
       return;
@@ -438,9 +511,9 @@ export function mountSignalZero(mount: HTMLElement, cb: EngineCallbacks): Signal
     const sprint = !tabActive && Boolean(keys['ShiftLeft'] || keys['ShiftRight']);
     const playerPos = infantryBattle.updatePlayer(dt, fwd, rgt, sprint, camYaw);
     const infCb = {
-      onArtilleryIncoming: (d: number) => audio.artilleryIncoming(d),
-      onArtilleryBoom: (d: number) => audio.artilleryBoom(d),
-      onRifleShot: (d: number) => audio.rifleCrack(d),
+      onArtilleryIncoming: (d: number) => AudioSys.artilleryIncoming(d),
+      onArtilleryBoom: (d: number) => AudioSys.artilleryBoom(d),
+      onRifleShot: (d: number) => AudioSys.rifleCrack(d),
       onShake: (amt: number) => {
         shake = Math.max(shake, amt);
       },
@@ -449,6 +522,12 @@ export function mountSignalZero(mount: HTMLElement, cb: EngineCallbacks): Signal
 
     const st = infantryBattle.getStats();
     const psNow = infantryBattle.getPlayerState();
+
+    // Escalate to high-intensity tension soundtrack when either side drops to 5 or fewer
+    if (!matchEnded && !tensionActive && st.aliveA > 0 && st.aliveB > 0 && Math.min(st.aliveA, st.aliveB) <= 5) {
+      tensionActive = true;
+      AudioSys.setMusicMode('tension');
+    }
 
     // Trigger NO SIGNAL -> Helicopter Tablet -> Next Soldier on death (NO PAUSE!)
     if (!matchEnded && psNow && tabletPrevAlive && !psNow.alive && !tabletCutscene.isActive() && st.aliveB > 0 && st.aliveA > 0) {
@@ -462,7 +541,7 @@ export function mountSignalZero(mount: HTMLElement, cb: EngineCallbacks): Signal
         document.getElementById('infantryHud')?.classList.add('hidden');
         document.getElementById('soldierHud')?.classList.add('hidden');
         document.getElementById('infantrySniperScope')?.classList.add('hidden');
-        audio.tabletStaticBurst(1.05);
+        AudioSys.tabletStaticBurst(1.05);
       }
     }
     if (psNow) tabletPrevAlive = psNow.alive;
@@ -474,11 +553,11 @@ export function mountSignalZero(mount: HTMLElement, cb: EngineCallbacks): Signal
         tabletRotorTick -= dt;
         if (tabletRotorTick <= 0) {
           tabletRotorTick = 0.16;
-          audio.heliRotorThump();
+          AudioSys.heliRotorThump();
         }
       }
       if (tabState.justSwitchedChannel) {
-        audio.tabletSwitchBeep();
+        AudioSys.tabletSwitchBeep();
         tabletUnitCounter++;
         tabletCutscene.setFeedLabel(`UNIT-${String(tabletUnitCounter).padStart(2, '0')}`);
         if (infantryBattle.triggerImmediateTakeover()) {
@@ -545,10 +624,14 @@ export function mountSignalZero(mount: HTMLElement, cb: EngineCallbacks): Signal
 
       if (!matchEnded && (st.aliveB <= 0 || st.aliveA <= 0)) {
         matchEnded = true;
+        tensionActive = false;
+        const won = st.aliveB <= 0;
+        AudioSys.musicFadeOut(0.45);
+        if (won) AudioSys.victory();
         hideTabletOverlays();
         tabletCutscene.stop();
         setScreen('end');
-        cb.onEnd(st.aliveB <= 0, psNow?.kills ?? 0, st.aliveA, st.aliveB);
+        cb.onEnd(won, psNow?.kills ?? 0, st.aliveA, st.aliveB);
       }
 
       renderer.render(tabletCutscene.isSceneVisible() ? tabletCutscene.scene : scene, camera);
@@ -638,9 +721,13 @@ export function mountSignalZero(mount: HTMLElement, cb: EngineCallbacks): Signal
 
     if (!matchEnded && (st.aliveB <= 0 || st.aliveA <= 0)) {
       matchEnded = true;
+      tensionActive = false;
+      const won = st.aliveB <= 0;
+      AudioSys.musicFadeOut(0.45);
+      if (won) AudioSys.victory();
       setScreen('end');
       if (document.pointerLockElement) document.exitPointerLock();
-      cb.onEnd(st.aliveB <= 0, psNow?.kills ?? 0, st.aliveA, st.aliveB);
+      cb.onEnd(won, psNow?.kills ?? 0, st.aliveA, st.aliveB);
     }
 
     renderer.render(scene, camera);
@@ -670,9 +757,10 @@ export function mountSignalZero(mount: HTMLElement, cb: EngineCallbacks): Signal
       if (screen === 'barracks') renderBarracksUi();
       if (screen === 'role') renderRoleGrid();
     },
+    applySettings,
     dispose: () => {
       cancelAnimationFrame(frameId);
-      audio.setMusic(false);
+      AudioSys.musicFadeOut(0.2);
       window.removeEventListener('resize', onResize);
       document.removeEventListener('pointerlockchange', onPointerLockChange);
       window.removeEventListener('keydown', onKeyDown);
@@ -680,6 +768,7 @@ export function mountSignalZero(mount: HTMLElement, cb: EngineCallbacks): Signal
       renderer.domElement.removeEventListener('mousedown', onMouseDown);
       window.removeEventListener('mouseup', onMouseUp);
       window.removeEventListener('mousemove', onMouseMove);
+      renderer.domElement.removeEventListener('wheel', onWheel);
       renderer.domElement.removeEventListener('contextmenu', onContextMenu);
       tabletCutscene.dispose();
       barracksShowcase.dispose();
