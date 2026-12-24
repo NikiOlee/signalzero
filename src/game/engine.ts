@@ -4,14 +4,23 @@ import { createBarracksShowcase } from './barracksStage';
 import { createTabletCutscene } from './tabletCutscene';
 import { InfantryBattleController } from './infantryBattle';
 import {
-  getBarracksUnits,
+  buildFirstPersonViewmodel,
+  buildSoldierMesh,
+  createSoldierPalette,
+  createSoldierSharedGeos,
+  getBarracksUnit,
   getInfantryRole,
-  getInfantryRoles,
   getSelectedBarracksUnitId,
   setSelectedBarracksUnitId,
-  resolveHistoricalEnemyUnit,
+  setSoldierWeaponSlotVisible,
+  updateSoldierSkeleton,
+  type FirstPersonViewmodel,
   type InfantryRoleId,
+  type InfantryWeaponSlot,
+  type SoldierMaterialPalette,
+  type SoldierRig,
 } from './infantry';
+import { isBloodAllowedByAge, subscribeAgeGate } from './ageGate';
 import { AudioSys } from './audio';
 import { getSettings, type GameSettings } from './settings';
 import { t } from './i18n';
@@ -19,6 +28,7 @@ import { t } from './i18n';
 export type ScreenId = 'menu' | 'barracks' | 'role' | 'play' | 'pause' | 'end';
 
 export interface SignalZeroEngine {
+  isTouchDevice: boolean;
   openBarracks: () => void;
   closeBarracks: () => void;
   selectUnit: (unitId: string) => void;
@@ -27,7 +37,15 @@ export interface SignalZeroEngine {
   selectRole: (roleId: InfantryRoleId) => void;
   deploy: () => void;
   resume: () => void;
+  pause: () => void;
   toMenu: () => void;
+  setTouchMove: (fwd: number, rgt: number, sprint: boolean) => void;
+  addTouchLook: (dx: number, dy: number) => void;
+  setTouchFire: (down: boolean) => void;
+  setTouchAim: (active: boolean) => void;
+  touchReload: () => void;
+  touchSelectSlot: (slot: InfantryWeaponSlot) => void;
+  touchHeal: () => void;
   refreshLang: () => void;
   applySettings: (settings: GameSettings) => void;
   dispose: () => void;
@@ -60,6 +78,7 @@ export function mountSignalZero(mount: HTMLElement, cb: EngineCallbacks): Signal
 
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(62, window.innerWidth / window.innerHeight, 0.3, 1800);
+  scene.add(camera);
   const world = createTrenchesWorld(scene);
   scene.background = new THREE.Color(world.background);
   scene.fog = new THREE.Fog(world.fogColor, world.fogNear, world.fogFar);
@@ -72,12 +91,17 @@ export function mountSignalZero(mount: HTMLElement, cb: EngineCallbacks): Signal
 
   let settings: GameSettings = getSettings();
 
+  const isTouchDevice =
+    typeof window !== 'undefined' &&
+    (('ontouchstart' in window) || navigator.maxTouchPoints > 0 || window.matchMedia?.('(pointer: coarse)').matches);
+
   const applyQuality = (quality: GameSettings['graphicsQuality']) => {
     if (isSoftwareGl) {
       renderer.setPixelRatio(1);
       return;
     }
     const maxDpr = window.devicePixelRatio || 1;
+    const highCap = isTouchDevice ? 1.5 : 2;
     if (quality === 'low') {
       renderer.setPixelRatio(Math.min(maxDpr, 0.85));
       renderer.shadowMap.enabled = false;
@@ -85,11 +109,17 @@ export function mountSignalZero(mount: HTMLElement, cb: EngineCallbacks): Signal
       renderer.setPixelRatio(Math.min(maxDpr, 1.25));
       renderer.shadowMap.enabled = true;
     } else {
-      renderer.setPixelRatio(Math.min(maxDpr, 2));
+      renderer.setPixelRatio(Math.min(maxDpr, highCap));
       renderer.shadowMap.enabled = true;
     }
     renderer.setSize(window.innerWidth, window.innerHeight);
   };
+
+  const syncBloodLevel = () => {
+    infantryBattle.setBloodLevel(isBloodAllowedByAge() ? settings.bloodLevel : 'off');
+  };
+
+  const useMobileControls = () => settings.controlMode === 'mobile';
 
   const applySettings = (next: GameSettings) => {
     settings = { ...next };
@@ -101,9 +131,16 @@ export function mountSignalZero(mount: HTMLElement, cb: EngineCallbacks): Signal
     });
     AudioSys.setMusicEnabled(settings.musicEnabled);
     applyQuality(settings.graphicsQuality);
+    syncBloodLevel();
+    if (settings.controlMode === 'mobile' && document.pointerLockElement) {
+      document.exitPointerLock();
+    }
   };
 
   applySettings(settings);
+  const unsubAgeGate = subscribeAgeGate(() => {
+    syncBloodLevel();
+  });
   AudioSys.setMusicMode('menu');
 
   let screen: ScreenId = 'menu';
@@ -114,6 +151,11 @@ export function mountSignalZero(mount: HTMLElement, cb: EngineCallbacks): Signal
   let aiming = false;
   let firing = false;
   let fireQueued = false;
+  let touchFwd = 0;
+  let touchRgt = 0;
+  let touchSprint = false;
+  let touchAim = false;
+  let touchFiring = false;
   let shake = 0;
   let simTime = 0;
   let lastHudAt = -1;
@@ -127,16 +169,102 @@ export function mountSignalZero(mount: HTMLElement, cb: EngineCallbacks): Signal
   let barracksYaw = 0;
   let barracksPitch = 0.08;
   let menuDragging = false;
-  let menuYaw = 0.25;
-  let menuPitch = 0.22;
-  let menuDist = 112;
+  let menuYaw = 0.56;
+  let menuPitch = 0.14;
+  let menuDist = 6.6;
   let menuAutoSpinPause = 0;
   let frameId = 0;
   let lastNow = performance.now();
   const keys: Record<string, boolean> = {};
+  const MENU_HERO_X = 0;
+  const MENU_HERO_Z = -62;
+  const menuHeroGroup = new THREE.Group();
+  menuHeroGroup.name = 'menu_hero_showcase';
+  const menuHeroKey = new THREE.DirectionalLight(0xfff0d4, 1.35);
+  menuHeroKey.position.set(4.2, 5.8, 5.2);
+  menuHeroGroup.add(menuHeroKey);
+  scene.add(menuHeroGroup);
+  const menuHeroGeos = createSoldierSharedGeos();
+  let menuHeroPal: SoldierMaterialPalette | null = null;
+  let menuHeroRig: SoldierRig | null = null;
+  let menuHeroRole: InfantryRoleId | null = null;
+  let menuHeroUnitId: string | null = null;
+
+  const ensureMenuHero = () => {
+    const unitId = getSelectedBarracksUnitId();
+    if (menuHeroRig && menuHeroRole === selectedRole && menuHeroUnitId === unitId) return;
+    if (menuHeroRig) {
+      menuHeroGroup.remove(menuHeroRig.root);
+      menuHeroRig = null;
+    }
+    if (menuHeroPal) {
+      menuHeroPal.dispose();
+      menuHeroPal = null;
+    }
+    const unit = getBarracksUnit(unitId);
+    menuHeroPal = createSoldierPalette(unit.uniform);
+    menuHeroRig = buildSoldierMesh(unit.uniform, menuHeroPal, menuHeroGeos, {
+      pose: 'stand',
+      withRifle: true,
+      scale: 1.16,
+      castShadow: true,
+      role: selectedRole,
+    });
+    if (selectedRole === 'medic') {
+      setSoldierWeaponSlotVisible(menuHeroRig, 'medkit');
+    } else {
+      setSoldierWeaponSlotVisible(menuHeroRig, 'primary');
+    }
+    const hy = world.heightAt(MENU_HERO_X, MENU_HERO_Z);
+    menuHeroGroup.position.set(MENU_HERO_X, hy, MENU_HERO_Z);
+    menuHeroKey.target.position.set(0, 1.25, 0);
+    menuHeroGroup.add(menuHeroKey.target);
+    menuHeroGroup.add(menuHeroRig.root);
+    menuHeroRole = selectedRole;
+    menuHeroUnitId = unitId;
+  };
+  ensureMenuHero();
+  let fpVm: FirstPersonViewmodel | null = null;
+  let fpVmRole: InfantryRoleId | null = null;
+  let fpVmUnitId: string | null = null;
+  let fpPrevSlot: InfantryWeaponSlot = 'primary';
+  let fpRecoil = 0;
+  let fpBobPhase = 0;
+  let fpSwayX = 0;
+  let fpSwayY = 0;
+  let fpFlashT = 0;
+  let fpKnifeT = 0;
+  let fpAdsBlend = 0;
+  let fpSprintBlend = 0;
+  let fpFireReadyT = 0;
   const _camPos = new THREE.Vector3();
   const _aimOrigin = new THREE.Vector3();
   const _aimDir = new THREE.Vector3();
+  const _muzzleWorld = new THREE.Vector3();
+  const _tabletFeedPos = new THREE.Vector3();
+
+  const setFpCrosshairVisible = (vis: boolean) => {
+    document.getElementById('fpCrosshair')?.classList.toggle('hidden', !vis);
+  };
+
+  const ensureFpViewmodel = (role: InfantryRoleId) => {
+    const unitId = getSelectedBarracksUnitId();
+    if (fpVm && fpVmRole === role && fpVmUnitId === unitId) return;
+    if (fpVm) {
+      camera.remove(fpVm.root);
+      fpVm.dispose();
+      fpVm = null;
+    }
+    const unit = getBarracksUnit(unitId);
+    fpVm = buildFirstPersonViewmodel(unit.uniform, role);
+    fpVm.root.visible = false;
+    fpVm.weaponAnchor.scale.setScalar(0.86);
+    fpVmRole = role;
+    fpVmUnitId = unitId;
+    fpPrevSlot = 'primary';
+    fpVm.setSlot('primary');
+    camera.add(fpVm.root);
+  };
 
   const hideTabletOverlays = () => {
     document.getElementById('tabletNoSignal')?.classList.add('hidden');
@@ -180,6 +308,7 @@ export function mountSignalZero(mount: HTMLElement, cb: EngineCallbacks): Signal
   };
 
   const tryLock = () => {
+    if (useMobileControls()) return;
     try {
       const r = renderer.domElement.requestPointerLock() as unknown as Promise<void> | undefined;
       if (r && r.catch) r.catch(() => {});
@@ -193,79 +322,12 @@ export function mountSignalZero(mount: HTMLElement, cb: EngineCallbacks): Signal
     cb.onScreen(s);
   };
 
-  const renderBarracksUi = () => {
-    const list = document.getElementById('barracksUnitList');
-    const activeId = getSelectedBarracksUnitId();
-    if (list) {
-      list.innerHTML = getBarracksUnits()
-        .map(
-          (u) => `
-          <button type="button" class="barracks-unit-card${u.id === activeId ? ' selected' : ''}" data-unit="${u.id}">
-            <strong>${t(u.nameKey)}</strong>
-            <span>${t(u.countryKey)} · ${t(u.eraKey)}</span>
-          </button>`,
-        )
-        .join('');
-      list.querySelectorAll<HTMLButtonElement>('[data-unit]').forEach((btn) => {
-        btn.onclick = () => {
-          AudioSys.uiClick();
-          const id = btn.dataset.unit!;
-          setSelectedBarracksUnitId(id);
-          barracksShowcase.setUnit(id);
-          renderBarracksUi();
-        };
-      });
-    }
-    const unit = getBarracksUnits().find((u) => u.id === activeId) ?? getBarracksUnits()[0];
-    const enemy = resolveHistoricalEnemyUnit(unit.id, 0);
-    const titleEl = document.getElementById('barracksUnitTitle');
-    const descEl = document.getElementById('barracksUnitDesc');
-    const enemyEl = document.getElementById('barracksEnemyMatch');
-    if (titleEl) titleEl.textContent = t(unit.nameKey);
-    if (descEl) descEl.textContent = t(unit.descKey);
-    if (enemyEl) enemyEl.textContent = t(enemy.nameKey);
-  };
-
-  const renderRoleGrid = () => {
-    const grid = document.getElementById('infRoleGrid');
-    if (!grid) return;
-    grid.innerHTML = '';
-    for (const r of getInfantryRoles()) {
-      const card = document.createElement('button');
-      card.type = 'button';
-      card.className = `inf-role-card${selectedRole === r.id ? ' selected' : ''}`;
-      const gear = [t(r.primaryNameKey), t('weaponPistol'), t('weaponKnife')];
-      if (r.hasMedkit) gear.push(t('weaponMedkit'));
-      card.innerHTML = `
-        <div class="inf-rc-head">
-          <span class="inf-rc-name">${t(r.nameKey)}</span>
-          <span class="inf-rc-mag">${t('infRoleStatMag')}: ${r.magSize}</span>
-        </div>
-        <div class="inf-rc-desc">${t(r.descKey)}</div>
-        <div class="inf-rc-stats">
-          <div class="inf-rc-stat"><span>${t('infRoleStatArmor')}</span><div class="inf-rc-bar"><i style="width:${r.uiArmor}%"></i></div></div>
-          <div class="inf-rc-stat"><span>${t('infRoleStatSpeed')}</span><div class="inf-rc-bar"><i style="width:${r.uiSpeed}%"></i></div></div>
-          <div class="inf-rc-stat"><span>${t('infRoleStatFirepower')}</span><div class="inf-rc-bar"><i style="width:${r.uiFirepower}%"></i></div></div>
-        </div>
-        <div class="inf-rc-gear-lbl">${t('infRoleGearLabel')}</div>
-        <div class="inf-rc-gear">${gear.join(' · ')}</div>
-      `;
-      card.onclick = () => {
-        AudioSys.uiClick();
-        selectedRole = r.id;
-        renderRoleGrid();
-      };
-      grid.appendChild(card);
-    }
-  };
-
   const openBarracks = () => {
     AudioSys.init();
     AudioSys.resume();
     AudioSys.uiClick();
     barracksShowcase.setUnit(getSelectedBarracksUnitId());
     setScreen('barracks');
-    renderBarracksUi();
   };
 
   const closeBarracks = () => {
@@ -278,7 +340,6 @@ export function mountSignalZero(mount: HTMLElement, cb: EngineCallbacks): Signal
     AudioSys.resume();
     AudioSys.uiClick();
     setScreen('role');
-    renderRoleGrid();
   };
 
   const closeRolePicker = () => {
@@ -296,10 +357,27 @@ export function mountSignalZero(mount: HTMLElement, cb: EngineCallbacks): Signal
     aiming = false;
     firing = false;
     fireQueued = false;
+    touchFwd = 0;
+    touchRgt = 0;
+    touchSprint = false;
+    touchAim = false;
+    touchFiring = false;
     camPitch = -0.04;
     const matchup = infantryBattle.start(getSelectedBarracksUnitId(), selectedRole);
     const pInit = infantryBattle.getPlayerState();
     camYaw = pInit ? Math.atan2(-Math.sin(pInit.yaw), -Math.cos(pInit.yaw)) : Math.PI;
+    ensureFpViewmodel(selectedRole);
+    fpRecoil = 0;
+    fpFlashT = 0;
+    fpKnifeT = 0;
+    fpAdsBlend = 0;
+    fpSprintBlend = 0;
+    fpFireReadyT = 0;
+    fpSwayX = 0;
+    fpSwayY = 0;
+    fpBobPhase = 0;
+    if (fpVm) fpVm.root.visible = false;
+    setFpCrosshairVisible(false);
     infantryBattle.setExternalTakeoverMode(true);
     tabletUnitCounter = 1;
     tabletPrevAlive = true;
@@ -334,8 +412,15 @@ export function mountSignalZero(mount: HTMLElement, cb: EngineCallbacks): Signal
     aiming = false;
     firing = false;
     fireQueued = false;
+    touchFwd = 0;
+    touchRgt = 0;
+    touchSprint = false;
+    touchAim = false;
+    touchFiring = false;
     if (document.pointerLockElement) document.exitPointerLock();
     locked = false;
+    if (fpVm) fpVm.root.visible = false;
+    setFpCrosshairVisible(false);
     document.getElementById('infantryHud')?.classList.add('hidden');
     document.getElementById('soldierHud')?.classList.add('hidden');
     document.getElementById('infantrySniperScope')?.classList.add('hidden');
@@ -350,6 +435,7 @@ export function mountSignalZero(mount: HTMLElement, cb: EngineCallbacks): Signal
 
   const onPointerLockChange = () => {
     locked = document.pointerLockElement === renderer.domElement;
+    if (useMobileControls()) return;
     const isDead = infantryBattle.isActive() && infantryBattle.getPlayerState()?.alive === false;
     if (!locked && screen === 'play' && !tabletCutscene.isActive() && !isDead && !isSoftwareGl) {
       setScreen('pause');
@@ -430,7 +516,7 @@ export function mountSignalZero(mount: HTMLElement, cb: EngineCallbacks): Signal
     }
     if (screen === 'menu' && menuDragging) {
       menuYaw -= e.movementX * 0.0055;
-      menuPitch = Math.max(0.08, Math.min(0.75, menuPitch + e.movementY * 0.004));
+      menuPitch = Math.max(0.04, Math.min(0.62, menuPitch + e.movementY * 0.004));
       menuAutoSpinPause = 3.0;
       return;
     }
@@ -441,11 +527,68 @@ export function mountSignalZero(mount: HTMLElement, cb: EngineCallbacks): Signal
     const ySign = settings.invertY ? 1 : -1;
     camYaw -= e.movementX * sens;
     camPitch = Math.max(-0.68, Math.min(0.58, camPitch + e.movementY * sens * ySign));
+    fpSwayX = Math.max(-0.045, Math.min(0.045, fpSwayX - e.movementX * 0.00018));
+    fpSwayY = Math.max(-0.035, Math.min(0.035, fpSwayY + e.movementY * 0.00015));
   };
 
   const onWheel = (e: WheelEvent) => {
     if (screen !== 'menu') return;
-    menuDist = Math.max(58, Math.min(185, menuDist + e.deltaY * 0.08));
+    menuDist = Math.max(2.8, Math.min(26, menuDist + e.deltaY * 0.009));
+  };
+
+  let lastOrbitTouchX = 0;
+  let lastOrbitTouchY = 0;
+  let lastPinchDist = 0;
+  const onCanvasTouchStart = (e: TouchEvent) => {
+    if (screen !== 'menu' && screen !== 'barracks') return;
+    if (e.touches.length === 1) {
+      lastOrbitTouchX = e.touches[0].clientX;
+      lastOrbitTouchY = e.touches[0].clientY;
+      if (screen === 'menu') {
+        menuDragging = true;
+        menuAutoSpinPause = 3.0;
+      } else {
+        barracksDragging = true;
+      }
+    } else if (e.touches.length === 2 && screen === 'menu') {
+      const dx = e.touches[0].clientX - e.touches[1].clientX;
+      const dy = e.touches[0].clientY - e.touches[1].clientY;
+      lastPinchDist = Math.hypot(dx, dy);
+    }
+  };
+
+  const onCanvasTouchMove = (e: TouchEvent) => {
+    if (screen !== 'menu' && screen !== 'barracks') return;
+    if (e.touches.length === 1) {
+      const tx = e.touches[0].clientX;
+      const ty = e.touches[0].clientY;
+      const dx = tx - lastOrbitTouchX;
+      const dy = ty - lastOrbitTouchY;
+      lastOrbitTouchX = tx;
+      lastOrbitTouchY = ty;
+      if (screen === 'barracks' && barracksDragging) {
+        barracksYaw -= dx * 0.0065;
+        barracksPitch = Math.max(-0.2, Math.min(0.45, barracksPitch + dy * 0.005));
+      } else if (screen === 'menu' && menuDragging) {
+        menuYaw -= dx * 0.007;
+        menuPitch = Math.max(0.04, Math.min(0.62, menuPitch + dy * 0.005));
+        menuAutoSpinPause = 3.0;
+      }
+    } else if (e.touches.length === 2 && screen === 'menu') {
+      const dx = e.touches[0].clientX - e.touches[1].clientX;
+      const dy = e.touches[0].clientY - e.touches[1].clientY;
+      const d = Math.hypot(dx, dy);
+      if (lastPinchDist > 0) {
+        menuDist = Math.max(2.8, Math.min(26, menuDist - (d - lastPinchDist) * 0.025));
+      }
+      lastPinchDist = d;
+    }
+  };
+
+  const onCanvasTouchEnd = () => {
+    menuDragging = false;
+    barracksDragging = false;
+    lastPinchDist = 0;
   };
 
   const onContextMenu = (e: MouseEvent) => e.preventDefault();
@@ -458,6 +601,10 @@ export function mountSignalZero(mount: HTMLElement, cb: EngineCallbacks): Signal
   window.addEventListener('mouseup', onMouseUp);
   window.addEventListener('mousemove', onMouseMove);
   renderer.domElement.addEventListener('wheel', onWheel, { passive: true });
+  renderer.domElement.addEventListener('touchstart', onCanvasTouchStart, { passive: true });
+  renderer.domElement.addEventListener('touchmove', onCanvasTouchMove, { passive: true });
+  renderer.domElement.addEventListener('touchend', onCanvasTouchEnd, { passive: true });
+  renderer.domElement.addEventListener('touchcancel', onCanvasTouchEnd, { passive: true });
   renderer.domElement.addEventListener('contextmenu', onContextMenu);
 
   const scheduleNext = () => {
@@ -470,6 +617,13 @@ export function mountSignalZero(mount: HTMLElement, cb: EngineCallbacks): Signal
     simTime += dt;
 
     if (screen === 'barracks') {
+      menuHeroGroup.visible = false;
+      if (fpVm) fpVm.root.visible = false;
+      setFpCrosshairVisible(false);
+      if (camera.near !== 0.3) {
+        camera.near = 0.3;
+        camera.updateProjectionMatrix();
+      }
       barracksShowcase.update(dt, simTime);
       const r = 10.5;
       camera.fov = 52;
@@ -482,23 +636,64 @@ export function mountSignalZero(mount: HTMLElement, cb: EngineCallbacks): Signal
     }
 
     if (screen === 'menu' || screen === 'role') {
+      ensureMenuHero();
+      menuHeroGroup.visible = true;
+      if (menuHeroRig) {
+        const idleAnim =
+          selectedRole === 'medic'
+            ? { crouch: 0.56, peek: 0, healing: 0.72, aiming: false, prone: 0 }
+            : selectedRole === 'sniper'
+              ? { crouch: 0, peek: 0, healing: 0, aiming: true, prone: 1 }
+              : selectedRole === 'mg'
+                ? { crouch: 0.24, peek: 0.42, healing: 0, aiming: true, prone: 0 }
+                : { crouch: 0, peek: 0, healing: 0, aiming: true, prone: 0 };
+        updateSoldierSkeleton(menuHeroRig, {
+          phase: 0,
+          speedNorm: 0,
+          sprint: false,
+          aiming: idleAnim.aiming,
+          recoil: 0,
+          reloading: false,
+          knifeSwing: 0,
+          fallT: 0,
+          idleTime: simTime,
+          crouch: idleAnim.crouch,
+          peek: idleAnim.peek,
+          healing: idleAnim.healing,
+          prone: idleAnim.prone,
+        });
+      }
+      if (fpVm) fpVm.root.visible = false;
+      setFpCrosshairVisible(false);
+      if (camera.near !== 0.3) {
+        camera.near = 0.3;
+        camera.updateProjectionMatrix();
+      }
       if (menuAutoSpinPause > 0) menuAutoSpinPause = Math.max(0, menuAutoSpinPause - dt);
-      else menuYaw += dt * 0.065;
-      const horizR = Math.cos(menuPitch) * menuDist;
-      const camX = Math.sin(menuYaw) * horizR;
-      const camZ = Math.cos(menuYaw) * horizR;
-      const minY = world.heightAt(camX, camZ) + 4.5;
-      const camY = Math.max(minY, 8 + Math.sin(menuPitch) * menuDist * 0.78);
-      camera.fov = 56;
+      else menuYaw += dt * 0.14;
+      const heroY = world.heightAt(MENU_HERO_X, MENU_HERO_Z);
+      const isSniperMenu = selectedRole === 'sniper';
+      const lookY = heroY + (isSniperMenu ? 0.34 : selectedRole === 'medic' ? 1.04 : 1.18);
+      const effDist = isSniperMenu ? menuDist * 0.72 : menuDist;
+      const effPitch = isSniperMenu ? Math.max(menuPitch, 0.22) : menuPitch;
+      const horizR = Math.cos(effPitch) * effDist;
+      const camX = MENU_HERO_X + Math.sin(menuYaw) * horizR;
+      const camZ = MENU_HERO_Z + Math.cos(menuYaw) * horizR;
+      const minY = world.heightAt(camX, camZ) + (isSniperMenu ? 0.45 : 0.65);
+      const camY = Math.max(minY, lookY + Math.sin(effPitch) * effDist);
+      camera.fov = isSniperMenu ? 40 : 44;
       camera.updateProjectionMatrix();
       camera.position.set(camX, camY, camZ);
-      camera.lookAt(0, 2.5, 0);
+      camera.lookAt(MENU_HERO_X, lookY, MENU_HERO_Z);
       renderer.render(scene, camera);
       scheduleNext();
       return;
     }
 
+    menuHeroGroup.visible = false;
+
     if (screen === 'pause' || screen === 'end') {
+      setFpCrosshairVisible(false);
       renderer.render(scene, camera);
       scheduleNext();
       return;
@@ -506,9 +701,11 @@ export function mountSignalZero(mount: HTMLElement, cb: EngineCallbacks): Signal
 
     // Active play loop (40x40 infantry battle + helicopter tablet cutscene)
     const tabActive = tabletCutscene.isActive();
-    const fwd = tabActive ? 0 : (keys['KeyW'] || keys['ArrowUp'] ? 1 : 0) - (keys['KeyS'] || keys['ArrowDown'] ? 1 : 0);
-    const rgt = tabActive ? 0 : (keys['KeyD'] || keys['ArrowRight'] ? 1 : 0) - (keys['KeyA'] || keys['ArrowLeft'] ? 1 : 0);
-    const sprint = !tabActive && Boolean(keys['ShiftLeft'] || keys['ShiftRight']);
+    const kbFwd = (keys['KeyW'] || keys['ArrowUp'] ? 1 : 0) - (keys['KeyS'] || keys['ArrowDown'] ? 1 : 0);
+    const kbRgt = (keys['KeyD'] || keys['ArrowRight'] ? 1 : 0) - (keys['KeyA'] || keys['ArrowLeft'] ? 1 : 0);
+    const fwd = tabActive ? 0 : Math.max(-1, Math.min(1, kbFwd + touchFwd));
+    const rgt = tabActive ? 0 : Math.max(-1, Math.min(1, kbRgt + touchRgt));
+    const sprint = !tabActive && Boolean(keys['ShiftLeft'] || keys['ShiftRight'] || touchSprint);
     const playerPos = infantryBattle.updatePlayer(dt, fwd, rgt, sprint, camYaw);
     const infCb = {
       onArtilleryIncoming: (d: number) => AudioSys.artilleryIncoming(d),
@@ -537,6 +734,11 @@ export function mountSignalZero(mount: HTMLElement, cb: EngineCallbacks): Signal
         aiming = false;
         firing = false;
         fireQueued = false;
+        touchAim = false;
+        touchFiring = false;
+        touchFwd = 0;
+        touchRgt = 0;
+        touchSprint = false;
         for (const k in keys) keys[k] = false;
         document.getElementById('infantryHud')?.classList.add('hidden');
         document.getElementById('soldierHud')?.classList.add('hidden');
@@ -547,6 +749,12 @@ export function mountSignalZero(mount: HTMLElement, cb: EngineCallbacks): Signal
     if (psNow) tabletPrevAlive = psNow.alive;
 
     if (tabletCutscene.isActive()) {
+      if (fpVm) fpVm.root.visible = false;
+      setFpCrosshairVisible(false);
+      if (camera.near !== 0.3) {
+        camera.near = 0.3;
+        camera.updateProjectionMatrix();
+      }
       infantryBattle.setPlayerVisible(true);
       const tabState = tabletCutscene.update(dt, camera, simTime);
       if (tabState.renderCabin) {
@@ -600,7 +808,7 @@ export function mountSignalZero(mount: HTMLElement, cb: EngineCallbacks): Signal
       } else if (tabState.renderCabin) {
         const psFeed = infantryBattle.getPlayerState();
         const fYaw = psFeed ? Math.atan2(-Math.sin(psFeed.yaw), -Math.cos(psFeed.yaw)) : camYaw;
-        const fPos = psFeed ? new THREE.Vector3(psFeed.x, psFeed.y, psFeed.z) : playerPos;
+        const fPos = psFeed ? _tabletFeedPos.set(psFeed.x, psFeed.y, psFeed.z) : playerPos;
         const fx = -Math.sin(fYaw) * Math.cos(-0.04);
         const fy = Math.sin(-0.04);
         const fz = -Math.cos(fYaw) * Math.cos(-0.04);
@@ -639,50 +847,371 @@ export function mountSignalZero(mount: HTMLElement, cb: EngineCallbacks): Signal
       return;
     }
 
-    // Active combat camera + sniper bolt-cycle unscoping
+    // Active first-person combat camera + sniper bolt-cycle unscoping + detailed viewmodel
     camera.up.set(0, 1, 0);
+    if (camera.near !== 0.06) {
+      camera.near = 0.06;
+      camera.updateProjectionMatrix();
+    }
+    const effAiming = aiming || touchAim;
     const sniperScoped = Boolean(
-      aiming && psNow && psNow.alive && psNow.role === 'sniper' && psNow.activeSlot === 'primary' && psNow.fireCd <= 0 && !psNow.reloading,
+      effAiming && psNow && psNow.alive && psNow.role === 'sniper' && psNow.activeSlot === 'primary' && psNow.fireCd <= 0 && !psNow.reloading,
     );
     const sniperCycling = Boolean(
-      aiming && psNow && psNow.alive && psNow.role === 'sniper' && psNow.activeSlot === 'primary' && !sniperScoped,
+      effAiming && psNow && psNow.alive && psNow.role === 'sniper' && psNow.activeSlot === 'primary' && !sniperScoped,
     );
-    infantryBattle.setPlayerVisible(!sniperScoped);
+    // Keep 3rd-person player body hidden during true FPS view
+    infantryBattle.setPlayerVisible(false);
     document.getElementById('infantrySniperScope')?.classList.toggle('hidden', !sniperScoped);
-    const targetFov = sniperScoped ? (psNow?.adsFov ?? 18) : sniperCycling ? 52 : aiming ? (psNow?.adsFov ?? 42) : sprint && fwd > 0 ? 74 : 66;
+    setFpCrosshairVisible(Boolean(psNow?.alive && !sniperScoped && !matchEnded));
+
+    const isMoving = (Math.abs(fwd) > 0.05 || Math.abs(rgt) > 0.05) && Boolean(psNow?.alive);
+    const sprinting = sprint && fwd > 0 && isMoving && !effAiming;
+    if (isMoving) fpBobPhase += dt * (sprinting ? 13.2 : 8.6);
+    else fpBobPhase += dt * 1.45;
+    const headBobY = isMoving ? Math.abs(Math.sin(fpBobPhase)) * (sprinting ? 0.056 : 0.026) : Math.sin(fpBobPhase) * 0.005;
+
+    const targetFov = sniperScoped ? (psNow?.adsFov ?? 18) : sniperCycling ? 54 : effAiming ? (psNow?.adsFov ?? 44) : sprinting ? 74 : 66;
     camera.fov += (targetFov - camera.fov) * Math.min(1, dt * (sniperScoped ? 14 : 11));
     camera.updateProjectionMatrix();
 
-    const dist = sniperScoped ? -0.32 : aiming ? 2.4 : 4.6;
-    const rightOff = sniperScoped ? 0.0 : aiming ? 0.85 : 0.72;
     const fwdX = -Math.sin(camYaw) * Math.cos(camPitch);
     const fwdY = Math.sin(camPitch);
     const fwdZ = -Math.cos(camYaw) * Math.cos(camPitch);
-    const rightX = Math.cos(camYaw);
-    const rightZ = -Math.sin(camYaw);
-    const pivotX = playerPos.x + rightX * rightOff;
-    const pivotY = playerPos.y + (sniperScoped ? 1.62 : 1.56);
-    const pivotZ = playerPos.z + rightZ * rightOff;
-    _camPos.set(
-      pivotX - fwdX * dist,
-      Math.max(world.heightAt(pivotX - fwdX * dist, pivotZ - fwdZ * dist) + 0.65, pivotY - fwdY * dist),
-      pivotZ - fwdZ * dist,
-    );
+    const eyeY = psNow?.alive ? playerPos.y + 1.66 + headBobY : playerPos.y + 0.52;
+    _camPos.set(playerPos.x, eyeY, playerPos.z);
     if (shake > 0.001) {
-      shake = Math.max(0, shake - dt * 2.2);
-      _camPos.x += (Math.random() - 0.5) * shake * 0.45;
-      _camPos.y += (Math.random() - 0.5) * shake * 0.45;
+      shake = Math.max(0, shake - dt * 2.4);
+      _camPos.x += (Math.random() - 0.5) * shake * 0.34;
+      _camPos.y += (Math.random() - 0.5) * shake * 0.34;
     }
     camera.position.copy(_camPos);
-    camera.lookAt(pivotX + fwdX * 40, pivotY + fwdY * 40, pivotZ + fwdZ * 40);
+    camera.lookAt(_camPos.x + fwdX * 40, _camPos.y + fwdY * 40, _camPos.z + fwdZ * 40);
 
-    if ((fireQueued || firing) && !matchEnded) {
-      fireQueued = false;
-      _aimOrigin.copy(camera.position);
-      _aimDir.set(fwdX, fwdY, fwdZ);
-      const res = infantryBattle.firePlayerRifle(_aimOrigin, _aimDir, infCb);
-      if (res.fired) lastHudAt = -1;
+    const heldFire = firing || touchFiring;
+    fpFireReadyT = Math.max(0, fpFireReadyT - dt);
+    if ((heldFire || fireQueued) && psNow?.alive && !psNow.reloading && psNow.activeSlot !== 'knife' && psNow.activeSlot !== 'medkit') {
+      fpFireReadyT = 0.48;
     }
+
+    // Update viewmodel base pose & recoil/sprint/ADS BEFORE reading muzzle world position for bullet tracers
+    const sprintCarry = Boolean(sprinting && fpFireReadyT <= 0 && psNow && psNow.activeSlot !== 'knife');
+    const adsTarget = Boolean(
+      psNow && effAiming && !sniperCycling && !psNow.reloading && psNow.activeSlot !== 'knife' && psNow.activeSlot !== 'medkit',
+    )
+      ? 1
+      : 0;
+    fpAdsBlend += (adsTarget - fpAdsBlend) * Math.min(1, dt * 14);
+    fpSprintBlend += ((sprintCarry ? 1 : 0) - fpSprintBlend) * Math.min(1, dt * 16);
+    fpRecoil = Math.max(0, fpRecoil - dt * (psNow?.role === 'mg' ? 9.5 : 5.6));
+    fpFlashT = Math.max(0, fpFlashT - dt);
+    fpKnifeT = Math.max(0, fpKnifeT - dt);
+    fpSwayX *= Math.pow(0.001, dt);
+    fpSwayY *= Math.pow(0.001, dt);
+
+    const smoothStep = (a: number, b: number, x: number) => {
+      const t0 = Math.max(0, Math.min(1, (x - a) / Math.max(1e-4, b - a)));
+      return t0 * t0 * (3 - 2 * t0);
+    };
+
+    const placeViewmodel = (sprintWeight: number) => {
+      if (!psNow) return;
+      ensureFpViewmodel(psNow.role);
+      if (!fpVm) return;
+      if (psNow.activeSlot !== fpPrevSlot) {
+        fpPrevSlot = psNow.activeSlot;
+        fpVm.setSlot(fpPrevSlot);
+      }
+      fpVm.root.visible = psNow.alive && !sniperScoped;
+      if (!fpVm.root.visible) return;
+
+      const bobX = isMoving ? Math.cos(fpBobPhase * 0.5) * (sprinting ? 0.022 : 0.009) * (1 - fpAdsBlend * 0.72) : Math.sin(simTime * 1.1) * 0.0015;
+      const bobY = isMoving ? Math.abs(Math.sin(fpBobPhase)) * (sprinting ? 0.018 : 0.008) * (1 - fpAdsBlend * 0.75) : Math.sin(simTime * 1.85) * 0.002;
+
+      let baseX = 0.165;
+      let baseY = -0.175;
+      let baseZ = -0.25;
+      let adsX = 0;
+      let adsY = psNow.role === 'sniper' ? -0.115 : -0.105;
+      let adsZ = -0.20;
+      if (psNow.activeSlot === 'pistol') {
+        baseX = 0.125;
+        baseY = -0.145;
+        baseZ = -0.23;
+        adsY = -0.095;
+        adsZ = -0.19;
+      } else if (psNow.activeSlot === 'knife') {
+        baseX = 0.15;
+        baseY = -0.14;
+        baseZ = -0.24;
+      } else if (psNow.activeSlot === 'medkit') {
+        baseX = 0;
+        baseY = -0.14;
+        baseZ = -0.27;
+      }
+
+      let ax = baseX + (adsX - baseX) * fpAdsBlend + bobX + fpSwayX * (1 - fpAdsBlend * 0.65);
+      let ay = baseY + (adsY - baseY) * fpAdsBlend - bobY + fpSwayY * (1 - fpAdsBlend * 0.65);
+      let az = baseZ + (adsZ - baseZ) * fpAdsBlend + fpRecoil * (psNow.role === 'mg' ? 0.03 : 0.052);
+      let rx = fpRecoil * (psNow.role === 'sniper' ? 0.18 : 0.09);
+      let ry = fpSwayX * 1.6;
+      let rz = -fpSwayX * 1.1;
+
+      // Sprint carry pose smoothly returns to ready firing position whenever shooting!
+      if (sprintWeight > 0.001 && !psNow.reloading && psNow.activeSlot !== 'knife') {
+        ax -= 0.042 * sprintWeight;
+        ay -= 0.032 * sprintWeight;
+        rx -= 0.16 * sprintWeight;
+        ry += 0.4 * sprintWeight;
+        rz += 0.24 * sprintWeight;
+      } else if (fpKnifeT > 0.001 && psNow.activeSlot === 'knife') {
+        const p = Math.sin((1 - fpKnifeT / 0.24) * Math.PI);
+        ax -= p * 0.22;
+        ay += p * 0.05;
+        az -= p * 0.12;
+        ry += p * 0.85;
+        rz += p * 0.55;
+      }
+
+      // Reset articulated reload parts & proper weapon hand grips each frame
+      if (fpVm.primaryMag) {
+        fpVm.primaryMag.visible = true;
+        fpVm.primaryMag.position.set(0, psNow.role === 'soldier' || psNow.role === 'medic' ? 0.004 : 0, psNow.role === 'soldier' || psNow.role === 'medic' ? 0.185 : 0);
+        fpVm.primaryMag.rotation.set(0, 0, 0);
+      }
+      if (fpVm.topCover) {
+        fpVm.topCover.rotation.set(0, 0, 0);
+      }
+      if (fpVm.pistolMag) {
+        fpVm.pistolMag.visible = true;
+        fpVm.pistolMag.position.set(0, 0, 0);
+        fpVm.pistolMag.rotation.set(0, 0, 0);
+      }
+      if (fpVm.pistolSlide) {
+        fpVm.pistolSlide.position.set(0, 0, -fpRecoil * 0.042);
+      }
+      if (fpVm.boltHandle) {
+        const defaultBoltZ = psNow.role === 'mg' ? 0.18 : psNow.role === 'sniper' ? 0.115 : 0.16;
+        fpVm.boltHandle.position.z = defaultBoltZ;
+        fpVm.boltHandle.rotation.z = 0;
+      }
+      if (psNow.activeSlot === 'primary') {
+        fpVm.leftArm.position.copy(fpVm.primaryLeftPos);
+        fpVm.leftArm.rotation.copy(fpVm.primaryLeftRot);
+        fpVm.rightArm.position.copy(fpVm.primaryRightPos);
+        fpVm.rightArm.rotation.copy(fpVm.primaryRightRot);
+      } else if (psNow.activeSlot === 'pistol') {
+        fpVm.leftArm.position.copy(fpVm.pistolLeftPos);
+        fpVm.leftArm.rotation.copy(fpVm.pistolLeftRot);
+        fpVm.rightArm.position.copy(fpVm.pistolRightPos);
+        fpVm.rightArm.rotation.copy(fpVm.pistolRightRot);
+      }
+
+      // Hand-driven reload animations: weapon stays in place with subtle cant while hands remove mag, insert fresh mag & cycle bolt/cover/slide!
+      if (psNow.reloading && psNow.reloadDur > 0.01) {
+        const p = Math.max(0, Math.min(1, 1 - psNow.reloadT / psNow.reloadDur));
+        const cant = Math.sin(Math.min(1, p * 1.15) * Math.PI);
+
+        if (psNow.activeSlot === 'pistol') {
+          // Subtle ergonomic cant only — pistol stays right in view!
+          ax -= cant * 0.012;
+          ay += cant * 0.014;
+          rz += cant * 0.24;
+          ry += cant * 0.14;
+
+          const magOut = p < 0.56 ? smoothStep(0.08, 0.28, p) : 1 - smoothStep(0.56, 0.72, p);
+          const magDrop = p < 0.44 ? smoothStep(0.18, 0.38, p) : 1 - smoothStep(0.44, 0.62, p);
+          if (fpVm.pistolMag) {
+            fpVm.pistolMag.position.y = -magDrop * 0.22;
+            fpVm.pistolMag.position.z = -magDrop * 0.07;
+            fpVm.pistolMag.visible = !(p > 0.38 && p < 0.48);
+          }
+          if (p < 0.62) {
+            // Left hand drops underneath grip to remove & insert magazine
+            fpVm.leftArm.position.set(
+              fpVm.pistolLeftPos.x + magOut * 0.02,
+              fpVm.pistolLeftPos.y - magOut * 0.06 - magDrop * 0.14,
+              fpVm.pistolLeftPos.z + magDrop * 0.05,
+            );
+            fpVm.leftArm.rotation.set(0.32, -0.35, 0.28);
+          } else {
+            // Left hand rises over M1911 serrations and racks the slide rearward!
+            const reach = p < 0.84 ? smoothStep(0.62, 0.72, p) : 1 - smoothStep(0.84, 0.98, p);
+            const rack = Math.sin(smoothStep(0.72, 0.88, p) * Math.PI);
+            fpVm.leftArm.position.set(
+              fpVm.pistolLeftPos.x + (0.012 - fpVm.pistolLeftPos.x) * reach,
+              fpVm.pistolLeftPos.y + (0.068 - fpVm.pistolLeftPos.y) * reach,
+              fpVm.pistolLeftPos.z + (-0.15 - fpVm.pistolLeftPos.z) * reach + rack * 0.055,
+            );
+            fpVm.leftArm.rotation.set(-0.2 + reach * 0.38, -0.55, 0.45);
+            if (fpVm.pistolSlide) {
+              fpVm.pistolSlide.position.z = -rack * 0.052;
+            }
+          }
+        } else if (psNow.activeSlot === 'primary' && psNow.role === 'mg') {
+          // MG 42: left hand pops top cover -> removes drum -> loads fresh drum -> closes cover -> right hand racks charging handle
+          rz += cant * 0.16;
+          ay += cant * 0.01;
+          const coverOpen =
+            p < 0.22 ? smoothStep(0.02, 0.18, p) : p < 0.68 ? 1 : 1 - smoothStep(0.68, 0.82, p);
+          if (fpVm.topCover) {
+            fpVm.topCover.rotation.x = -coverOpen * 0.95;
+          }
+          const drumDrop = p < 0.44 ? smoothStep(0.22, 0.38, p) : 1 - smoothStep(0.44, 0.64, p);
+          if (fpVm.primaryMag) {
+            fpVm.primaryMag.position.x = drumDrop * 0.09;
+            fpVm.primaryMag.position.y = -drumDrop * 0.22;
+            fpVm.primaryMag.rotation.z = drumDrop * 0.28;
+            fpVm.primaryMag.visible = !(p > 0.39 && p < 0.49);
+          }
+          if (p < 0.22) {
+            const w = smoothStep(0.0, 0.18, p);
+            fpVm.leftArm.position.set(
+              fpVm.primaryLeftPos.x + (-0.01 - fpVm.primaryLeftPos.x) * w,
+              fpVm.primaryLeftPos.y + (0.11 - fpVm.primaryLeftPos.y) * w,
+              fpVm.primaryLeftPos.z + (-0.22 - fpVm.primaryLeftPos.z) * w,
+            );
+          } else if (p < 0.66) {
+            fpVm.leftArm.position.set(-0.088 - drumDrop * 0.09, 0.02 - drumDrop * 0.2, -0.27);
+            fpVm.leftArm.rotation.set(0.32, -0.45, 0.35);
+          } else if (p < 0.82) {
+            const w = 1 - smoothStep(0.66, 0.82, p);
+            fpVm.leftArm.position.set(
+              fpVm.primaryLeftPos.x + (-0.015 - fpVm.primaryLeftPos.x) * w,
+              fpVm.primaryLeftPos.y + (0.105 - fpVm.primaryLeftPos.y) * w,
+              fpVm.primaryLeftPos.z + (-0.21 - fpVm.primaryLeftPos.z) * w,
+            );
+          } else if (p < 0.95) {
+            const rack = Math.sin(smoothStep(0.82, 0.94, p) * Math.PI);
+            fpVm.rightArm.position.set(
+              fpVm.primaryRightPos.x + 0.045 * rack,
+              fpVm.primaryRightPos.y + 0.08 * rack,
+              fpVm.primaryRightPos.z + (-0.17 - fpVm.primaryRightPos.z) * rack + rack * 0.055,
+            );
+            if (fpVm.boltHandle) {
+              fpVm.boltHandle.position.z = 0.18 - rack * 0.068;
+            }
+          }
+        } else if (psNow.activeSlot === 'primary' && psNow.role === 'sniper') {
+          // AWP: left hand drops box mag -> inserts fresh box mag -> right hand lifts/pulls/pushes/locks tactical bolt handle
+          rz += cant * 0.18;
+          ay += cant * 0.01;
+          const magDrop = p < 0.42 ? smoothStep(0.18, 0.38, p) : 1 - smoothStep(0.42, 0.62, p);
+          if (fpVm.primaryMag) {
+            fpVm.primaryMag.position.y = -magDrop * 0.22;
+            fpVm.primaryMag.visible = !(p > 0.38 && p < 0.46);
+          }
+          if (p < 0.64) {
+            const toMag = p < 0.52 ? smoothStep(0.0, 0.18, p) : 1 - smoothStep(0.52, 0.64, p);
+            fpVm.leftArm.position.set(
+              fpVm.primaryLeftPos.x + (0.0 - fpVm.primaryLeftPos.x) * toMag,
+              fpVm.primaryLeftPos.y + (-0.06 - fpVm.primaryLeftPos.y) * toMag - magDrop * 0.16,
+              fpVm.primaryLeftPos.z + (-0.175 - fpVm.primaryLeftPos.z) * toMag,
+            );
+          } else {
+            const boltW = Math.sin(smoothStep(0.64, 0.92, p) * Math.PI);
+            const pull = Math.sin(smoothStep(0.7, 0.86, p) * Math.PI);
+            fpVm.rightArm.position.set(
+              fpVm.primaryRightPos.x + 0.058 * boltW,
+              fpVm.primaryRightPos.y + (0.052 - fpVm.primaryRightPos.y) * boltW + boltW * 0.028,
+              fpVm.primaryRightPos.z + (-0.115 - fpVm.primaryRightPos.z) * boltW + pull * 0.065,
+            );
+            fpVm.rightArm.rotation.set(0.18 - boltW * 0.22, 0.26, -0.14 - boltW * 0.25);
+            if (fpVm.boltHandle) {
+              fpVm.boltHandle.rotation.z = -boltW * 0.9;
+              fpVm.boltHandle.position.z = 0.115 - pull * 0.065;
+            }
+          }
+        } else if (psNow.activeSlot === 'primary') {
+          // AK-47: left hand rocks banana mag out -> inserts fresh banana mag -> right hand racks charging handle rearward!
+          rz += cant * 0.22;
+          ry += cant * 0.08;
+          const magDrop = p < 0.42 ? smoothStep(0.18, 0.38, p) : 1 - smoothStep(0.42, 0.62, p);
+          if (fpVm.primaryMag) {
+            fpVm.primaryMag.position.y = 0.004 - magDrop * 0.24;
+            fpVm.primaryMag.position.z = 0.185 + magDrop * 0.055;
+            fpVm.primaryMag.rotation.x = magDrop * 0.38;
+            fpVm.primaryMag.visible = !(p > 0.38 && p < 0.48);
+          }
+          if (p < 0.66) {
+            const toMag = p < 0.54 ? smoothStep(0.0, 0.18, p) : 1 - smoothStep(0.54, 0.66, p);
+            fpVm.leftArm.position.set(
+              fpVm.primaryLeftPos.x + (0.0 - fpVm.primaryLeftPos.x) * toMag,
+              fpVm.primaryLeftPos.y + (-0.065 - fpVm.primaryLeftPos.y) * toMag - magDrop * 0.18,
+              fpVm.primaryLeftPos.z + (-0.19 - fpVm.primaryLeftPos.z) * toMag - magDrop * 0.045,
+            );
+            fpVm.leftArm.rotation.set(0.28 + magDrop * 0.14, -0.46, 0.3);
+          } else {
+            const rackW = Math.sin(smoothStep(0.66, 0.9, p) * Math.PI);
+            const pull = Math.sin(smoothStep(0.72, 0.86, p) * Math.PI);
+            fpVm.rightArm.position.set(
+              fpVm.primaryRightPos.x + 0.05 * rackW,
+              fpVm.primaryRightPos.y + (0.05 - fpVm.primaryRightPos.y) * rackW,
+              fpVm.primaryRightPos.z + (-0.16 - fpVm.primaryRightPos.z) * rackW + pull * 0.072,
+            );
+            fpVm.rightArm.rotation.set(0.18, 0.3, -0.22 * rackW - 0.14);
+            if (fpVm.boltHandle) {
+              fpVm.boltHandle.position.z = 0.16 - pull * 0.072;
+            }
+          }
+        }
+      } else if (fpVm.boltHandle && psNow.activeSlot === 'primary' && psNow.role === 'sniper') {
+        // Post-shot AWP bolt cycle animation
+        const cycling = psNow.fireCd > 0.08;
+        if (cycling) {
+          const cWave = Math.sin(Math.min(1, psNow.fireCd / 1.46) * Math.PI);
+          fpVm.boltHandle.rotation.z = -cWave * 0.9;
+          fpVm.boltHandle.position.z = 0.115 - cWave * 0.06;
+          fpVm.rightArm.position.set(
+            fpVm.primaryRightPos.x + 0.05 * cWave,
+            fpVm.primaryRightPos.y + 0.08 * cWave,
+            fpVm.primaryRightPos.z + (-0.11 - fpVm.primaryRightPos.z) * cWave + cWave * 0.05,
+          );
+        }
+      }
+
+      fpVm.weaponAnchor.position.set(ax, ay, az);
+      fpVm.weaponAnchor.rotation.set(rx, ry, rz);
+
+      fpVm.muzzleFlash.visible = fpFlashT > 0;
+      if (fpVm.muzzleFlash.visible) {
+        fpVm.muzzleFlash.rotation.z = simTime * 42;
+      }
+    };
+
+    if ((fireQueued || heldFire) && !matchEnded) {
+      const isPistol = psNow?.activeSlot === 'pistol';
+      // Pistol is strictly semi-automatic (one shot per click/tap)
+      const shouldFire = isPistol ? fireQueued : fireQueued || heldFire;
+      fireQueued = false;
+      if (shouldFire) {
+        // Temporarily snap weapon to non-sprint ready pose when computing muzzle world coordinates
+        placeViewmodel(0);
+        camera.updateMatrixWorld(true);
+        let visualMuzzle: THREE.Vector3 | undefined;
+        if (fpVm && fpVm.root.visible && psNow && psNow.activeSlot !== 'knife' && psNow.activeSlot !== 'medkit') {
+          fpVm.muzzleFlash.getWorldPosition(_muzzleWorld);
+          visualMuzzle = _muzzleWorld;
+        }
+        _aimOrigin.copy(camera.position);
+        _aimDir.set(fwdX, fwdY, fwdZ);
+        const res = infantryBattle.firePlayerRifle(_aimOrigin, _aimDir, infCb, visualMuzzle);
+        if (res.fired) {
+          lastHudAt = -1;
+          fpFireReadyT = 0.5;
+          if (psNow?.activeSlot === 'knife') {
+            fpKnifeT = 0.24;
+          } else if (psNow?.activeSlot !== 'medkit') {
+            fpRecoil = 1.0;
+            fpFlashT = 0.045;
+            shake = Math.max(shake, psNow?.role === 'sniper' ? 0.16 : psNow?.role === 'mg' ? 0.05 : 0.075);
+          }
+        }
+      }
+    }
+
+    // Final viewmodel update for this frame (using current sprint blend after firing)
+    placeViewmodel(fpSprintBlend);
 
     if (simTime - lastHudAt >= 0.05 && psNow) {
       lastHudAt = simTime;
@@ -725,6 +1254,8 @@ export function mountSignalZero(mount: HTMLElement, cb: EngineCallbacks): Signal
       const won = st.aliveB <= 0;
       AudioSys.musicFadeOut(0.45);
       if (won) AudioSys.victory();
+      if (fpVm) fpVm.root.visible = false;
+      setFpCrosshairVisible(false);
       setScreen('end');
       if (document.pointerLockElement) document.exitPointerLock();
       cb.onEnd(won, psNow?.kills ?? 0, st.aliveA, st.aliveB);
@@ -737,29 +1268,82 @@ export function mountSignalZero(mount: HTMLElement, cb: EngineCallbacks): Signal
   scheduleNext();
 
   return {
+    isTouchDevice,
     openBarracks,
     closeBarracks,
     selectUnit: (id) => {
       setSelectedBarracksUnitId(id);
       barracksShowcase.setUnit(id);
-      renderBarracksUi();
+      ensureMenuHero();
     },
     openRolePicker,
     closeRolePicker,
     selectRole: (r) => {
       selectedRole = r;
-      renderRoleGrid();
+      ensureMenuHero();
     },
     deploy,
     resume,
-    toMenu,
-    refreshLang: () => {
-      if (screen === 'barracks') renderBarracksUi();
-      if (screen === 'role') renderRoleGrid();
+    pause: () => {
+      if (screen !== 'play' || tabletCutscene.isActive()) return;
+      touchFiring = false;
+      touchFwd = 0;
+      touchRgt = 0;
+      touchSprint = false;
+      firing = false;
+      if (document.pointerLockElement) document.exitPointerLock();
+      setScreen('pause');
     },
+    toMenu,
+    setTouchMove: (fwd, rgt, sprint) => {
+      touchFwd = fwd;
+      touchRgt = rgt;
+      touchSprint = sprint;
+    },
+    addTouchLook: (dx, dy) => {
+      if (screen !== 'play' || tabletCutscene.isActive()) return;
+      const pCur = infantryBattle.getPlayerState();
+      const effAim = aiming || touchAim;
+      const scoped = Boolean(effAim && pCur && pCur.alive && pCur.role === 'sniper' && pCur.activeSlot === 'primary' && pCur.fireCd <= 0 && !pCur.reloading);
+      const sens = 0.0044 * settings.mouseSensitivity * (scoped ? 0.34 : effAim ? 0.62 : 1);
+      const ySign = settings.invertY ? 1 : -1;
+      camYaw -= dx * sens;
+      camPitch = Math.max(-0.68, Math.min(0.58, camPitch + dy * sens * ySign));
+      fpSwayX = Math.max(-0.045, Math.min(0.045, fpSwayX - dx * 0.00024));
+      fpSwayY = Math.max(-0.035, Math.min(0.035, fpSwayY + dy * 0.0002));
+    },
+    setTouchFire: (down) => {
+      if (screen !== 'play' || tabletCutscene.isActive()) {
+        touchFiring = false;
+        return;
+      }
+      if (down && !touchFiring) fireQueued = true;
+      touchFiring = down;
+    },
+    setTouchAim: (active) => {
+      touchAim = active;
+    },
+    touchReload: () => {
+      if (screen !== 'play' || tabletCutscene.isActive()) return;
+      infantryBattle.reloadPlayerRifle();
+      lastHudAt = -1;
+    },
+    touchSelectSlot: (slot) => {
+      if (screen !== 'play' || tabletCutscene.isActive()) return;
+      infantryBattle.selectPlayerWeaponSlot(slot);
+      lastHudAt = -1;
+    },
+    touchHeal: () => {
+      if (screen !== 'play' || tabletCutscene.isActive()) return;
+      const n = infantryBattle.triggerPlayerHeal();
+      if (n > 0) cb.onToast(t('msgInfantryHealed', { n }));
+      lastHudAt = -1;
+    },
+    refreshLang: () => {},
     applySettings,
     dispose: () => {
       cancelAnimationFrame(frameId);
+      unsubAgeGate();
       AudioSys.musicFadeOut(0.2);
       window.removeEventListener('resize', onResize);
       document.removeEventListener('pointerlockchange', onPointerLockChange);
@@ -769,7 +1353,26 @@ export function mountSignalZero(mount: HTMLElement, cb: EngineCallbacks): Signal
       window.removeEventListener('mouseup', onMouseUp);
       window.removeEventListener('mousemove', onMouseMove);
       renderer.domElement.removeEventListener('wheel', onWheel);
+      renderer.domElement.removeEventListener('touchstart', onCanvasTouchStart);
+      renderer.domElement.removeEventListener('touchmove', onCanvasTouchMove);
+      renderer.domElement.removeEventListener('touchend', onCanvasTouchEnd);
+      renderer.domElement.removeEventListener('touchcancel', onCanvasTouchEnd);
       renderer.domElement.removeEventListener('contextmenu', onContextMenu);
+      if (fpVm) {
+        camera.remove(fpVm.root);
+        fpVm.dispose();
+        fpVm = null;
+      }
+      if (menuHeroRig) {
+        menuHeroGroup.remove(menuHeroRig.root);
+        menuHeroRig = null;
+      }
+      if (menuHeroPal) {
+        menuHeroPal.dispose();
+        menuHeroPal = null;
+      }
+      menuHeroGeos.dispose();
+      scene.remove(menuHeroGroup);
       tabletCutscene.dispose();
       barracksShowcase.dispose();
       infantryBattle.dispose();

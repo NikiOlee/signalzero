@@ -1,4 +1,6 @@
 export type GraphicsQuality = 'low' | 'medium' | 'high';
+export type BloodLevel = 'off' | 'low' | 'medium' | 'high';
+export type ControlMode = 'pc' | 'mobile';
 
 export interface GameSettings {
   masterVolume: number;
@@ -9,9 +11,17 @@ export interface GameSettings {
   mouseSensitivity: number;
   invertY: boolean;
   graphicsQuality: GraphicsQuality;
+  bloodLevel: BloodLevel;
+  controlMode: ControlMode;
 }
 
 const STORAGE_KEY = 'signalzero.settings.v1';
+
+const detectDefaultControlMode = (): ControlMode => {
+  if (typeof window === 'undefined') return 'pc';
+  const touch = ('ontouchstart' in window) || navigator.maxTouchPoints > 0 || Boolean(window.matchMedia?.('(pointer: coarse)').matches);
+  return touch ? 'mobile' : 'pc';
+};
 
 export const DEFAULT_SETTINGS: GameSettings = {
   masterVolume: 0.85,
@@ -22,6 +32,8 @@ export const DEFAULT_SETTINGS: GameSettings = {
   mouseSensitivity: 1.0,
   invertY: false,
   graphicsQuality: 'high',
+  bloodLevel: 'medium',
+  controlMode: detectDefaultControlMode(),
 };
 
 const clamp01 = (v: unknown, fallback: number): number => {
@@ -39,6 +51,16 @@ const parseQuality = (v: unknown): GraphicsQuality => {
   return DEFAULT_SETTINGS.graphicsQuality;
 };
 
+const parseBloodLevel = (v: unknown): BloodLevel => {
+  if (v === 'off' || v === 'low' || v === 'medium' || v === 'high') return v;
+  return DEFAULT_SETTINGS.bloodLevel;
+};
+
+const parseControlMode = (v: unknown): ControlMode => {
+  if (v === 'pc' || v === 'mobile') return v;
+  return DEFAULT_SETTINGS.controlMode;
+};
+
 let currentSettings: GameSettings = { ...DEFAULT_SETTINGS };
 
 try {
@@ -54,6 +76,8 @@ try {
       mouseSensitivity: clampSens(parsed.mouseSensitivity, DEFAULT_SETTINGS.mouseSensitivity),
       invertY: typeof parsed.invertY === 'boolean' ? parsed.invertY : DEFAULT_SETTINGS.invertY,
       graphicsQuality: parseQuality(parsed.graphicsQuality),
+      bloodLevel: parseBloodLevel(parsed.bloodLevel),
+      controlMode: parseControlMode(parsed.controlMode),
     };
   }
 } catch {
@@ -74,6 +98,8 @@ export function updateSettings(patch: Partial<GameSettings>): GameSettings {
     mouseSensitivity: patch.mouseSensitivity !== undefined ? clampSens(patch.mouseSensitivity, currentSettings.mouseSensitivity) : currentSettings.mouseSensitivity,
     invertY: patch.invertY !== undefined ? Boolean(patch.invertY) : currentSettings.invertY,
     graphicsQuality: patch.graphicsQuality !== undefined ? parseQuality(patch.graphicsQuality) : currentSettings.graphicsQuality,
+    bloodLevel: patch.bloodLevel !== undefined ? parseBloodLevel(patch.bloodLevel) : currentSettings.bloodLevel,
+    controlMode: patch.controlMode !== undefined ? parseControlMode(patch.controlMode) : currentSettings.controlMode,
   };
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(currentSettings));

@@ -18,49 +18,109 @@ const WORLD_LIMIT = 330;
 const SPAWN_A = { x: 0, z: -86 };
 const SPAWN_B = { x: 0, z: 86 };
 
-// Trench centerline X-to-Z zigzag path (mirrored across z = 0 for fair WW2 infantry fronts)
+// Sharp angular castellated fire-bay zigzag (authentic WWI/WW2 firing bays & traverses)
+function angularZigWave(t: number): number {
+  const phase = ((t % 1) + 1) % 1;
+  if (phase < 0.34) return 1;
+  if (phase < 0.5) return 1 - ((phase - 0.34) / 0.16) * 2;
+  if (phase < 0.84) return -1;
+  return -1 + ((phase - 0.84) / 0.16) * 2;
+}
+
 function trenchZigOffset(x: number): number {
-  // Sharp stepped zigzag bays every ~24m like real WW2/WWI fire-bays
-  const wave = Math.sin(x * 0.14) * 3.8 + Math.sin(x * 0.055) * 4.5;
-  return wave;
+  return angularZigWave(x / 30) * 4.4;
+}
+
+function clamp01(v: number): number {
+  return v < 0 ? 0 : v > 1 ? 1 : v;
 }
 
 /**
- * Signed distance from any point (x, z) to the closest carved trench floor.
- * Returns depth factor in [0, 1] (1 = bottom of trench, 0 = outside parapet).
+ * Signed distance from any point (x, z) to the closest angular trench floor.
+ * Uses crisp linear wall transitions for unmistakable military trench edges.
  */
-function trenchInfo(x: number, z: number): { inTrench: number; parapet: number } {
+function trenchInfo(x: number, z: number): { inTrench: number; parapet: number; floorDist: number } {
   let minD = Infinity;
   const az = Math.abs(z);
   const absX = Math.abs(x);
 
-  // Frontline zigzag trenches at z ≈ ±74
+  // Frontline angular zigzag trenches at z ≈ ±74
   if (absX < 180) {
     const lineZ = 74 + trenchZigOffset(x);
     minD = Math.min(minD, Math.abs(az - lineZ));
   }
-  // Support reserve trenches at z ≈ ±104
+  // Support reserve angular trenches at z ≈ ±104
   if (absX < 170) {
-    const supZ = 104 + trenchZigOffset(x + 18) * 0.85;
+    const supZ = 104 + trenchZigOffset(x + 15) * 0.85;
     minD = Math.min(minD, Math.abs(az - supZ));
   }
-  // Communication trenches linking support to frontline (vertical corridors)
+  // Communication trenches linking support to frontline (crisp stepped corridors)
   for (const cx of [-96, -48, 0, 48, 96]) {
-    if (az >= 72 && az <= 107) {
-      const sway = Math.sin(az * 0.25 + cx) * 1.4;
-      minD = Math.min(minD, Math.abs(x - (cx + sway)));
+    if (az >= 71 && az <= 108) {
+      const stepOffset = az > 88 ? 2.2 : 0;
+      minD = Math.min(minD, Math.abs(x - (cx + stepOffset)));
     }
   }
-  // Forward listening saps poking slightly into No Man's Land
+  // Forward listening saps poking crisply into No Man's Land
   for (const sx of [-68, -22, 24, 70]) {
-    if (az >= 46 && az <= 75) {
+    if (az >= 46 && az <= 76) {
       minD = Math.min(minD, Math.abs(x - sx));
     }
   }
 
-  const inTrench = 1 - smooth(2.05, 3.65, minD);
-  const parapet = (1 - smooth(0.4, 2.3, Math.abs(minD - 4.35))) * (1 - inTrench);
-  return { inTrench, parapet };
+  // Sharp flat-bottom trapezoid trench profile (steep walls + crisp lip)
+  const inTrench = clamp01((2.58 - minD) / 0.72);
+  // Crisp angular earthen parapet shoulder right outside the trench edge
+  const parapetDist = Math.abs(minD - 3.35);
+  const parapet = clamp01(1 - parapetDist / 1.15) * (1 - inTrench);
+  return { inTrench, parapet, floorDist: minD };
+}
+
+export interface TrenchCoverSpot {
+  x: number;
+  z: number;
+  faceYaw: number;
+  inTrench: boolean;
+}
+
+/**
+ * Finds the nearest tactical cover point inside an angular frontline/support trench
+ * or forward listening sap, positioned along the fire-step facing the enemy side.
+ */
+export function nearestTrenchCover(x: number, z: number, team: 'A' | 'B'): TrenchCoverSpot {
+  const side = team === 'A' ? -1 : 1;
+  const enemyDirZ = team === 'A' ? 1 : -1;
+  let bestX = Math.max(-124, Math.min(124, x));
+  let bestZ = side * (74 + trenchZigOffset(bestX)) + enemyDirZ * 1.15;
+  let bestDist = Infinity;
+
+  // Candidate frontline fire-bay slots & forward saps
+  const checkSlot = (cx: number, cz: number) => {
+    const d = Math.hypot(cx - x, cz - z);
+    if (d < bestDist) {
+      bestDist = d;
+      bestX = cx;
+      bestZ = cz;
+    }
+  };
+
+  for (let gx = -126; gx <= 126; gx += 6) {
+    const fz = side * (74 + trenchZigOffset(gx)) + enemyDirZ * 1.05;
+    checkSlot(gx, fz);
+    const sz = side * (104 + trenchZigOffset(gx + 15) * 0.85) + enemyDirZ * 1.05;
+    checkSlot(gx, sz);
+  }
+  for (const sx of [-68, -22, 24, 70]) {
+    checkSlot(sx, side * 52);
+    checkSlot(sx, side * 62);
+  }
+
+  return {
+    x: bestX,
+    z: bestZ,
+    faceYaw: team === 'A' ? 0 : Math.PI,
+    inTrench: trenchInfo(bestX, bestZ).inTrench > 0.45,
+  };
 }
 
 // Deterministic shell craters scattered across No Man's Land
@@ -92,20 +152,20 @@ export function trenchesHeightAt(x: number, z: number): number {
   const battleMask = 1 - smooth(120, 210, Math.abs(z));
   h = h * (1 - battleMask * 0.52) + 1.15 * battleMask * 0.52;
 
-  // Carve WW2 trenches & earthen parapets
+  // Carve sharp angular WW2 trenches & crisp earthen parapets
   const ti = trenchInfo(x, z);
-  h -= ti.inTrench * 1.85;
-  h += ti.parapet * 0.72;
+  h -= ti.inTrench * 2.32;
+  h += ti.parapet * 0.92;
 
-  // Carve muddy artillery craters in No Man's Land
+  // Carve muddy artillery craters in No Man's Land (slightly crisper lips, natural floor)
   for (let i = 0; i < CRATERS.length; i++) {
     const c = CRATERS[i];
     const dist = Math.hypot(x - c.x, z - c.z);
     if (dist > c.r * 1.45) continue;
-    const bowl = 1 - smooth(c.r * 0.12, c.r, dist);
-    const lip = (1 - smooth(0, c.r * 0.45, Math.abs(dist - c.r))) * (1 - bowl * 0.85);
-    h -= bowl * c.d * (1 - ti.inTrench * 0.65);
-    h += lip * c.d * 0.28;
+    const bowl = 1 - smooth(c.r * 0.14, c.r * 0.94, dist);
+    const lip = (1 - smooth(0, c.r * 0.36, Math.abs(dist - c.r * 0.98))) * (1 - bowl * 0.85);
+    h -= bowl * c.d * (1 - ti.inTrench * 0.72);
+    h += lip * c.d * 0.34;
   }
 
   // Rolling distant ridges sealing all 4 sides cleanly (zero horizon holes)
@@ -226,14 +286,15 @@ export function createTrenchesWorld(scene: THREE.Scene): GameWorld {
     }
   }
 
-  // Terrain mesh with high resolution for crisp carved WW2 trenches
-  const SEG = 180;
+  // Terrain mesh with high resolution for crisp angular WW2 trench walls
+  const SEG = 240;
   const tGeo = new THREE.PlaneGeometry(WORLD_SIZE, WORLD_SIZE, SEG, SEG);
   tGeo.rotateX(-Math.PI / 2);
   {
     const pos = tGeo.attributes.position;
     const col = new Float32Array(pos.count * 3);
-    const mudDark = new THREE.Color(0x3a3023);
+    const mudDark = new THREE.Color(0x31281d);
+    const wallClay = new THREE.Color(0x4b3d2b);
     const mudMid = new THREE.Color(0x524532);
     const churned = new THREE.Color(0x463b2a);
     const deadGrass = new THREE.Color(0x53563c);
@@ -251,7 +312,9 @@ export function createTrenchesWorld(scene: THREE.Scene): GameWorld {
       const noiseMix = fbm(x * 0.04 + 12, z * 0.04 + 3, 3);
       c.copy(mudMid).lerp(deadGrass, smooth(115, 220, Math.abs(z)) * 0.72 + noiseMix * 0.25);
       c.lerp(churned, smooth(0.45, 0.85, noiseMix) * (1 - smooth(100, 160, Math.abs(z))));
-      c.lerp(mudDark, ti.inTrench * 0.78);
+      // Darken trench floors sharply & emphasize crisp raw clay parapet lips
+      c.lerp(mudDark, ti.inTrench * 0.88);
+      c.lerp(wallClay, ti.parapet * 0.65);
       c.lerp(ridgeRock, Math.max(smooth(0.18, 0.42, slope), smooth(18, 40, h)));
       const jitter = 0.9 + hash2(i, 41) * 0.2;
       col[i * 3] = c.r * jitter;
@@ -332,74 +395,121 @@ export function createTrenchesWorld(scene: THREE.Scene): GameWorld {
   const _p = new THREE.Vector3();
   const _s = new THREE.Vector3();
 
-  // Instanced trench timber duckboards, revetment posts & stacked sandbags along both frontline & reserve trenches
+  // Instanced trench timber duckboards, angular revetment wall panels, fire-steps, posts & sandbag parapets
+  const revetMat = new THREE.MeshStandardMaterial({ color: 0x3e3226, roughness: 0.9, metalness: 0.08, flatShading: true });
   const duckTransforms: THREE.Matrix4[] = [];
   const bagTransforms: THREE.Matrix4[] = [];
   const postTransforms: THREE.Matrix4[] = [];
+  const panelTransforms: THREE.Matrix4[] = [];
+  const fireStepTransforms: THREE.Matrix4[] = [];
   const crateTransforms: THREE.Matrix4[] = [];
 
   for (const side of [-1, 1]) {
     for (const lineBase of [74, 104]) {
-      for (let x = -132; x <= 132; x += 3.6) {
-        const z = side * (lineBase + trenchZigOffset(x + (lineBase === 104 ? 18 : 0)) * (lineBase === 104 ? 0.85 : 1));
-        const slopeAngle = Math.atan(
-          ((trenchZigOffset(x + 1 + (lineBase === 104 ? 18 : 0)) - trenchZigOffset(x - 1 + (lineBase === 104 ? 18 : 0))) *
-            (lineBase === 104 ? 0.85 : 1)) /
-            2,
-        ) * side;
-        const y = trenchesHeightAt(x, z);
+      const xOff = lineBase === 104 ? 15 : 0;
+      const amp = lineBase === 104 ? 0.85 : 1;
+      let x = -132;
+      while (x <= 132) {
+        const z = side * (lineBase + trenchZigOffset(x + xOff) * amp);
+        const zPrev = side * (lineBase + trenchZigOffset(x - 0.8 + xOff) * amp);
+        const zNext = side * (lineBase + trenchZigOffset(x + 0.8 + xOff) * amp);
+        const dzDx = (zNext - zPrev) / 1.6;
+        const segYaw = -Math.atan2(dzDx, 1);
+        const nx = Math.sin(segYaw);
+        const nz = Math.cos(segYaw);
+        const floorY = trenchesHeightAt(x, z);
 
-        // Duckboard slatted walkway on trench floor
-        _e.set(0, -slopeAngle, 0);
+        // Crisp slatted duckboard walkway centered on angular trench floor
+        _e.set(0, segYaw, 0);
         _q.setFromEuler(_e);
-        _p.set(x, y + 0.06, z);
+        _p.set(x, floorY + 0.06, z);
         _s.set(1, 1, 1);
         _m.compose(_p, _q, _s);
         duckTransforms.push(_m.clone());
 
-        // Timber revetment wall posts on front & back trench walls
-        for (const ws of [-2.25, 2.25]) {
-          const px = x + Math.sin(slopeAngle) * ws;
-          const pz = z + Math.cos(slopeAngle) * ws;
-          const py = trenchesHeightAt(px, pz);
-          _e.set((rand() - 0.5) * 0.08, -slopeAngle, (rand() - 0.5) * 0.08);
+        // Crisp wooden fire-step ledge on the enemy-facing inner wall
+        const facingDir = -side;
+        const fsX = x + nx * (facingDir * 1.42);
+        const fsZ = z + nz * (facingDir * 1.42);
+        _e.set(0, segYaw, 0);
+        _q.setFromEuler(_e);
+        _p.set(fsX, floorY + 0.42, fsZ);
+        _s.set(1, 1, 1);
+        _m.compose(_p, _q, _s);
+        fireStepTransforms.push(_m.clone());
+
+        // Sharp angular vertical revetment walls & heavy timber bracing posts on BOTH inner walls
+        for (const ws of [-2.08, 2.08]) {
+          const px = x + nx * ws;
+          const pz = z + nz * ws;
+          _e.set(0, segYaw, 0);
           _q.setFromEuler(_e);
-          _p.set(px, py + 0.72, pz);
-          _s.set(1, 0.9 + rand() * 0.25, 1);
+          // Continuous board/iron wall panel creating razor-sharp trench edges
+          _p.set(px, floorY + 1.15, pz);
+          _s.set(1, 1, 1);
+          _m.compose(_p, _q, _s);
+          panelTransforms.push(_m.clone());
+
+          // Vertical timber brace post protruding sharply above the lip
+          _e.set((rand() - 0.5) * 0.03, segYaw, (rand() - 0.5) * 0.03);
+          _q.setFromEuler(_e);
+          _p.set(px - Math.cos(segYaw) * 1.42, floorY + 1.24, pz + Math.sin(segYaw) * 1.42);
+          _s.set(1, 1, 1);
           _m.compose(_p, _q, _s);
           postTransforms.push(_m.clone());
         }
 
-        // Sandbag parapet stack facing No Man's Land
-        const facingDir = -side;
-        const bx = x + Math.sin(slopeAngle) * (facingDir * 3.1);
-        const bz = z + Math.cos(slopeAngle) * (facingDir * 3.1);
-        const by = trenchesHeightAt(bx, bz);
+        // Sharp stacked sandbag parapet right on top of the enemy-facing edge
+        const bx = x + nx * (facingDir * 2.52);
+        const bz = z + nz * (facingDir * 2.52);
+        const rimY = floorY + 2.15;
         const layers = lineBase === 74 ? 3 : 2;
         for (let ly = 0; ly < layers; ly++) {
           for (let off = -1; off <= 1; off++) {
-            if (ly === 2 && Math.abs(off) === 1 && rand() < 0.35) continue;
-            const sx = bx + Math.cos(slopeAngle) * (off * 0.95 + (ly % 2) * 0.35);
-            const sz = bz - Math.sin(slopeAngle) * (off * 0.95 + (ly % 2) * 0.35);
-            _e.set(0, -slopeAngle + (rand() - 0.5) * 0.14, 0);
+            if (ly === 2 && Math.abs(off) === 1 && rand() < 0.25) continue;
+            const sx = bx + Math.cos(segYaw) * (off * 0.96 + (ly % 2) * 0.24);
+            const sz = bz - Math.sin(segYaw) * (off * 0.96 + (ly % 2) * 0.24);
+            _e.set(0, segYaw + (rand() - 0.5) * 0.06, 0);
             _q.setFromEuler(_e);
-            _p.set(sx, by + 0.2 + ly * 0.34, sz);
-            _s.set(0.95 + rand() * 0.15, 0.92 + rand() * 0.14, 0.92 + rand() * 0.16);
+            _p.set(sx, rimY + 0.16 + ly * 0.32, sz);
+            _s.set(1.0, 0.96, 0.96);
             _m.compose(_p, _q, _s);
             bagTransforms.push(_m.clone());
           }
         }
 
-        // Occasional ammo crates tucked inside the trench
-        if (rand() < 0.09) {
-          const cx = x + (rand() - 0.5) * 0.6;
-          const cz = z + side * 1.15;
-          _e.set(0, rand() * Math.PI, 0);
+        // Occasional ammo crates tucked squarely along rear wall
+        if (rand() < 0.08) {
+          const cx = x - nx * (facingDir * 1.35);
+          const cz = z - nz * (facingDir * 1.35);
+          _e.set(0, segYaw + (rand() - 0.5) * 0.12, 0);
           _q.setFromEuler(_e);
-          _p.set(cx, trenchesHeightAt(cx, cz) + 0.32, cz);
+          _p.set(cx, floorY + 0.32, cz);
           _s.set(1, 1, 1);
           _m.compose(_p, _q, _s);
           crateTransforms.push(_m.clone());
+        }
+
+        // Advance constant arc-length (~2.9m) so diagonal traverse legs never have gaps
+        x += 2.9 / Math.hypot(1, dzDx);
+      }
+    }
+
+    // Crisp angular walls for forward listening saps poking into No Man's Land
+    for (const sx of [-68, -22, 24, 70]) {
+      for (let az = 48; az <= 72; az += 3.0) {
+        const z = side * az;
+        const fy = trenchesHeightAt(sx, z);
+        _e.set(0, Math.PI / 2, 0);
+        _q.setFromEuler(_e);
+        _p.set(sx, fy + 0.06, z);
+        _s.set(1, 1, 1);
+        _m.compose(_p, _q, _s);
+        duckTransforms.push(_m.clone());
+        for (const wx of [-1.95, 1.95]) {
+          _p.set(sx + wx, fy + 1.05, z);
+          _m.compose(_p, _q, _s);
+          panelTransforms.push(_m.clone());
         }
       }
     }
@@ -416,9 +526,11 @@ export function createTrenchesWorld(scene: THREE.Scene): GameWorld {
     root.add(im);
   };
 
-  addInst(new THREE.BoxGeometry(3.4, 0.12, 1.85), plankMat, duckTransforms, false);
-  addInst(new THREE.BoxGeometry(0.18, 2.0, 0.18), timberMat, postTransforms, false);
-  addInst(new THREE.BoxGeometry(0.98, 0.36, 0.52), sandbagMat, bagTransforms, true);
+  addInst(new THREE.BoxGeometry(3.05, 0.12, 1.92), plankMat, duckTransforms, false);
+  addInst(new THREE.BoxGeometry(3.05, 0.72, 0.82), plankMat, fireStepTransforms, true);
+  addInst(new THREE.BoxGeometry(3.25, 2.38, 0.24), revetMat, panelTransforms, true);
+  addInst(new THREE.BoxGeometry(0.2, 2.65, 0.2), timberMat, postTransforms, false);
+  addInst(new THREE.BoxGeometry(0.98, 0.34, 0.56), sandbagMat, bagTransforms, true);
   addInst(new THREE.BoxGeometry(0.95, 0.56, 0.56), crateMat, crateTransforms, true);
 
   // Dugout timber shelter bunkers behind frontline trenches (physical cover!)

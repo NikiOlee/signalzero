@@ -5,23 +5,63 @@ import {
   DEFAULT_SETTINGS,
   getSettings,
   updateSettings,
+  type BloodLevel,
+  type ControlMode,
   type GameSettings,
   type GraphicsQuality,
 } from './game/settings';
+import {
+  AGE_GATE_BOUNDS,
+  getStoredAge,
+  lockPlayerAge,
+  ownerResetAge,
+  ownerSetAge,
+  subscribeAgeGate,
+} from './game/ageGate';
+import {
+  getBarracksUnit,
+  getBarracksUnits,
+  getInfantryRoles,
+  getSelectedBarracksUnitId,
+  resolveHistoricalEnemyUnit,
+  type InfantryRoleId,
+} from './game/infantry';
 import { getLang, setLang, t } from './game/i18n';
 import { GAME_VERSION } from './game/version';
 
-type MenuModalId = null | 'settings' | 'rules' | 'controls' | 'about';
+type MenuModalId = null | 'settings' | 'rules' | 'controls' | 'about' | 'owner';
 
 export function App() {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<SignalZeroEngine | null>(null);
+  const ownerTapRef = useRef<{ count: number; last: number }>({ count: 0, last: 0 });
   const [screen, setScreen] = useState<ScreenId>('menu');
   const [modal, setModal] = useState<MenuModalId>(null);
   const [settings, setSettings] = useState<GameSettings>(() => getSettings());
+  const [selectedRole, setSelectedRole] = useState<InfantryRoleId>('soldier');
+  const [selectedUnitId, setSelectedUnitId] = useState<string>(() => getSelectedBarracksUnitId());
+  const [playerAge, setPlayerAge] = useState<number | null>(() => getStoredAge());
+  const [draftAge, setDraftAge] = useState<number>(18);
+  const [ownerCode, setOwnerCode] = useState('');
+  const [ownerAgeDraft, setOwnerAgeDraft] = useState<number>(18);
+  const [ownerStatus, setOwnerStatus] = useState<{ kind: '' | 'err' | 'ok'; text: string }>({ kind: '', text: '' });
   const [, setTick] = useState(0);
   const [toast, setToast] = useState('');
   const [endData, setEndData] = useState({ won: true, kills: 0, aliveA: 0, aliveB: 0 });
+  const [touchAimOn, setTouchAimOn] = useState(false);
+  const [touchFireOn, setTouchFireOn] = useState(false);
+  const [joyKnob, setJoyKnob] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const joyPointerIdRef = useRef<number | null>(null);
+  const joyCenterRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+  const lookPointerIdRef = useRef<number | null>(null);
+  const lookLastRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+
+  useEffect(() => {
+    return subscribeAgeGate((nextAge) => {
+      setPlayerAge(nextAge);
+      if (nextAge !== null) setOwnerAgeDraft(nextAge);
+    });
+  }, []);
 
   useEffect(() => {
     if (!mountRef.current) return;
@@ -29,6 +69,13 @@ export function App() {
       onScreen: (s) => {
         setScreen(s);
         if (s !== 'menu' && s !== 'pause') setModal(null);
+        if (s !== 'play') {
+          setTouchAimOn(false);
+          setTouchFireOn(false);
+          setJoyKnob({ x: 0, y: 0 });
+          joyPointerIdRef.current = null;
+          lookPointerIdRef.current = null;
+        }
       },
       onEnd: (won, kills, aliveA, aliveB) => setEndData({ won, kills, aliveA, aliveB }),
       onToast: (msg) => {
@@ -72,9 +119,103 @@ export function App() {
     AudioSys.init();
     AudioSys.resume();
     AudioSys.click();
-    setLang(getLang() === 'ru' ? 'en' : 'ru');
+    const cur = getLang();
+    setLang(cur === 'ru' ? 'en' : cur === 'en' ? 'sr' : 'ru');
     setTick((x) => x + 1);
     engineRef.current?.refreshLang();
+  };
+
+  const updateJoyFromClient = (clientX: number, clientY: number) => {
+    const maxR = 44;
+    const dx = clientX - joyCenterRef.current.x;
+    const dy = clientY - joyCenterRef.current.y;
+    const dist = Math.hypot(dx, dy);
+    const clamped = Math.min(maxR, dist);
+    const ang = Math.atan2(dy, dx);
+    const kx = dist > 0.001 ? Math.cos(ang) * clamped : 0;
+    const ky = dist > 0.001 ? Math.sin(ang) * clamped : 0;
+    setJoyKnob({ x: kx, y: ky });
+    const nx = kx / maxR;
+    const ny = ky / maxR;
+    const fwd = -ny;
+    const rgt = nx;
+    const sprint = clamped / maxR > 0.85 && fwd > 0.4;
+    engineRef.current?.setTouchMove(fwd, rgt, sprint);
+  };
+
+  const onJoyDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.stopPropagation();
+    AudioSys.init();
+    AudioSys.resume();
+    const rect = e.currentTarget.getBoundingClientRect();
+    joyPointerIdRef.current = e.pointerId;
+    joyCenterRef.current = { x: rect.left + rect.width * 0.5, y: rect.top + rect.height * 0.5 };
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+    updateJoyFromClient(e.clientX, e.clientY);
+  };
+
+  const onJoyMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (joyPointerIdRef.current !== e.pointerId) return;
+    e.stopPropagation();
+    updateJoyFromClient(e.clientX, e.clientY);
+  };
+
+  const onJoyUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (joyPointerIdRef.current !== e.pointerId) return;
+    e.stopPropagation();
+    joyPointerIdRef.current = null;
+    setJoyKnob({ x: 0, y: 0 });
+    engineRef.current?.setTouchMove(0, 0, false);
+  };
+
+  const onLookDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (lookPointerIdRef.current !== null) return;
+    e.stopPropagation();
+    AudioSys.init();
+    AudioSys.resume();
+    lookPointerIdRef.current = e.pointerId;
+    lookLastRef.current = { x: e.clientX, y: e.clientY };
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+  };
+
+  const onLookMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (lookPointerIdRef.current !== e.pointerId) return;
+    e.stopPropagation();
+    const dx = e.clientX - lookLastRef.current.x;
+    const dy = e.clientY - lookLastRef.current.y;
+    lookLastRef.current = { x: e.clientX, y: e.clientY };
+    engineRef.current?.addTouchLook(dx, dy);
+  };
+
+  const onLookUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (lookPointerIdRef.current !== e.pointerId) return;
+    e.stopPropagation();
+    lookPointerIdRef.current = null;
+  };
+
+  const onTouchFireDown = (e: React.PointerEvent<HTMLButtonElement>) => {
+    e.stopPropagation();
+    AudioSys.init();
+    AudioSys.resume();
+    setTouchFireOn(true);
+    engineRef.current?.setTouchFire(true);
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+  };
+
+  const onTouchFireUp = (e: React.PointerEvent<HTMLButtonElement>) => {
+    e.stopPropagation();
+    setTouchFireOn(false);
+    engineRef.current?.setTouchFire(false);
+  };
+
+  const onTouchAimToggle = (e: React.PointerEvent<HTMLButtonElement>) => {
+    e.stopPropagation();
+    AudioSys.click();
+    setTouchAimOn((prev) => {
+      const next = !prev;
+      engineRef.current?.setTouchAim(next);
+      return next;
+    });
   };
 
   const toggleMusic = () => {
@@ -99,6 +240,78 @@ export function App() {
   const resetSettings = () => {
     AudioSys.click();
     applyPatch({ ...DEFAULT_SETTINGS });
+  };
+
+  const confirmAge = () => {
+    AudioSys.init();
+    AudioSys.resume();
+    AudioSys.click();
+    const clamped = Math.max(AGE_GATE_BOUNDS.min, Math.min(AGE_GATE_BOUNDS.max, Math.round(draftAge)));
+    lockPlayerAge(clamped);
+    setPlayerAge(getStoredAge());
+  };
+
+  const handleVersionTap = () => {
+    const now = Date.now();
+    if (now - ownerTapRef.current.last > 2500) {
+      ownerTapRef.current = { count: 1, last: now };
+      return;
+    }
+    const next = ownerTapRef.current.count + 1;
+    ownerTapRef.current = { count: next, last: now };
+    if (next >= 5) {
+      ownerTapRef.current = { count: 0, last: 0 };
+      setOwnerCode('');
+      setOwnerStatus({ kind: '', text: '' });
+      setOwnerAgeDraft(playerAge ?? 18);
+      setModal('owner');
+    }
+  };
+
+  const handleOwnerSetAge = async () => {
+    const ok = await ownerSetAge(ownerAgeDraft, ownerCode);
+    if (!ok) {
+      setOwnerStatus({ kind: 'err', text: t('ownerError') });
+      return;
+    }
+    setOwnerStatus({ kind: 'ok', text: t('ownerSaved') });
+  };
+
+  const handleOwnerResetAge = async () => {
+    const ok = await ownerResetAge(ownerCode);
+    if (!ok) {
+      setOwnerStatus({ kind: 'err', text: t('ownerError') });
+      return;
+    }
+    setOwnerStatus({ kind: 'ok', text: t('ownerResetDone') });
+    setModal(null);
+  };
+
+  const bloodAllowed = playerAge !== null && playerAge >= AGE_GATE_BOUNDS.bloodMinAge;
+  const barracksUnits = getBarracksUnits();
+  const activeUnit = getBarracksUnit(selectedUnitId);
+  const enemyMatch = resolveHistoricalEnemyUnit(activeUnit.id, 0);
+  const infantryRoles = getInfantryRoles();
+
+  const handleSelectUnit = (unitId: string) => {
+    AudioSys.init();
+    AudioSys.resume();
+    AudioSys.click();
+    setSelectedUnitId(unitId);
+    engineRef.current?.selectUnit(unitId);
+  };
+
+  const handleSelectRole = (roleId: InfantryRoleId) => {
+    AudioSys.init();
+    AudioSys.resume();
+    AudioSys.click();
+    setSelectedRole(roleId);
+    engineRef.current?.selectRole(roleId);
+  };
+
+  const handleDeploy = () => {
+    engineRef.current?.selectRole(selectedRole);
+    engineRef.current?.deploy();
   };
 
   return (
@@ -330,6 +543,35 @@ export function App() {
                   ))}
                 </div>
               </div>
+
+              <div className="setting-inline">
+                <span>{t('settingsBlood')}</span>
+                {bloodAllowed ? (
+                  <div className="seg-group">
+                    {(['off', 'low', 'medium', 'high'] as BloodLevel[]).map((lvl) => (
+                      <button
+                        key={lvl}
+                        type="button"
+                        className={`seg-btn${settings.bloodLevel === lvl ? ' active' : ''}`}
+                        onClick={() => {
+                          AudioSys.click();
+                          applyPatch({ bloodLevel: lvl });
+                        }}
+                      >
+                        {lvl === 'off'
+                          ? t('bloodOff')
+                          : lvl === 'low'
+                            ? t('bloodLow')
+                            : lvl === 'medium'
+                              ? t('bloodMedium')
+                              : t('bloodHigh')}
+                      </button>
+                    ))}
+                  </div>
+                ) : (
+                  <span className="blood-locked-tag">{t('bloodAgeLocked')}</span>
+                )}
+              </div>
             </div>
 
             <div className="role-actions">
@@ -361,13 +603,41 @@ export function App() {
         <div className="role-overlay" onClick={closeModal}>
           <div className="tactical-modal" onClick={(e) => e.stopPropagation()}>
             <h2>{t('controlsTitle')}</h2>
-            <div className="ctrl-table">
-              <div><span>{t('ctrlMove')}</span><kbd>{t('ctrlMoveVal')}</kbd></div>
-              <div><span>{t('ctrlWeapons')}</span><kbd>{t('ctrlWeaponsVal')}</kbd></div>
-              <div><span>{t('ctrlFire')}</span><kbd>{t('ctrlFireVal')}</kbd></div>
-              <div><span>{t('ctrlPause')}</span><kbd>{t('ctrlPauseVal')}</kbd></div>
-              <div><span>{t('ctrlCamera')}</span><kbd>{t('ctrlCameraVal')}</kbd></div>
+            <div className="setting-inline ctrl-mode-row">
+              <span>{t('controlsModeLabel')}</span>
+              <div className="seg-group">
+                {(['pc', 'mobile'] as ControlMode[]).map((mode) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    className={`seg-btn${settings.controlMode === mode ? ' active' : ''}`}
+                    onClick={() => {
+                      AudioSys.click();
+                      applyPatch({ controlMode: mode });
+                    }}
+                  >
+                    {mode === 'pc' ? t('modePc') : t('modeMobile')}
+                  </button>
+                ))}
+              </div>
             </div>
+            {settings.controlMode === 'mobile' ? (
+              <div className="ctrl-table">
+                <div><span>{t('ctrlMobMove')}</span><kbd>{t('ctrlMobMoveVal')}</kbd></div>
+                <div><span>{t('ctrlMobLook')}</span><kbd>{t('ctrlMobLookVal')}</kbd></div>
+                <div><span>{t('ctrlMobFire')}</span><kbd>{t('ctrlMobFireVal')}</kbd></div>
+                <div><span>{t('ctrlMobSlots')}</span><kbd>{t('ctrlMobSlotsVal')}</kbd></div>
+                <div><span>{t('ctrlMobPause')}</span><kbd>{t('ctrlMobPauseVal')}</kbd></div>
+              </div>
+            ) : (
+              <div className="ctrl-table">
+                <div><span>{t('ctrlMove')}</span><kbd>{t('ctrlMoveVal')}</kbd></div>
+                <div><span>{t('ctrlWeapons')}</span><kbd>{t('ctrlWeaponsVal')}</kbd></div>
+                <div><span>{t('ctrlFire')}</span><kbd>{t('ctrlFireVal')}</kbd></div>
+                <div><span>{t('ctrlPause')}</span><kbd>{t('ctrlPauseVal')}</kbd></div>
+                <div><span>{t('ctrlCamera')}</span><kbd>{t('ctrlCameraVal')}</kbd></div>
+              </div>
+            )}
             <div className="role-actions">
               <button type="button" className="btn primary" onClick={closeModal}>{t('btnClose')}</button>
             </div>
@@ -391,6 +661,58 @@ export function App() {
         </div>
       )}
 
+      {modal === 'owner' && (
+        <div className="role-overlay" onClick={closeModal}>
+          <div className="tactical-modal owner-modal" onClick={(e) => e.stopPropagation()}>
+            <h2>{t('ownerTitle')}</h2>
+            <p className="role-sub">{t('ownerSub')}</p>
+            <div className="settings-list">
+              <label className="setting-row">
+                <div className="setting-meta">
+                  <span>{t('ownerCodePlaceholder').toUpperCase()}</span>
+                </div>
+                <input
+                  type="password"
+                  className="owner-input"
+                  value={ownerCode}
+                  placeholder={t('ownerCodePlaceholder')}
+                  onChange={(e) => setOwnerCode(e.target.value)}
+                />
+              </label>
+              <label className="setting-row">
+                <div className="setting-meta">
+                  <span>{t('ownerAgeLabel')}</span>
+                  <b>{ownerAgeDraft}</b>
+                </div>
+                <input
+                  type="number"
+                  className="age-number-input"
+                  min={AGE_GATE_BOUNDS.min}
+                  max={AGE_GATE_BOUNDS.max}
+                  value={ownerAgeDraft}
+                  onChange={(e) => {
+                    const n = parseInt(e.target.value, 10);
+                    if (Number.isFinite(n)) setOwnerAgeDraft(Math.max(AGE_GATE_BOUNDS.min, Math.min(AGE_GATE_BOUNDS.max, n)));
+                  }}
+                />
+              </label>
+              {ownerStatus.text && (
+                <div className={`owner-status ${ownerStatus.kind}`}>{ownerStatus.text}</div>
+              )}
+            </div>
+            <div className="role-actions">
+              <button type="button" className="btn danger" onClick={() => void handleOwnerResetAge()}>
+                {t('ownerResetBtn')}
+              </button>
+              <button type="button" className="btn primary" onClick={() => void handleOwnerSetAge()}>
+                {t('ownerApplyBtn')}
+              </button>
+              <button type="button" className="btn ghost" onClick={closeModal}>{t('btnClose')}</button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {screen === 'barracks' && (
         <div className="barracks-overlay">
           <div className="barracks-head">
@@ -403,13 +725,25 @@ export function App() {
           <div className="barracks-body">
             <div className="barracks-panel">
               <div className="sec-lbl">{t('barracksUnitsLabel')}</div>
-              <div id="barracksUnitList" className="barracks-unit-list" />
+              <div id="barracksUnitList" className="barracks-unit-list">
+                {barracksUnits.map((u) => (
+                  <button
+                    key={u.id}
+                    type="button"
+                    className={`barracks-unit-card${u.id === activeUnit.id ? ' selected' : ''}`}
+                    onClick={() => handleSelectUnit(u.id)}
+                  >
+                    <strong>{t(u.nameKey)}</strong>
+                    <span>{t(u.countryKey)} · {t(u.eraKey)}</span>
+                  </button>
+                ))}
+              </div>
             </div>
             <div className="barracks-panel right">
-              <h3 id="barracksUnitTitle" />
-              <p id="barracksUnitDesc" />
+              <h3 id="barracksUnitTitle">{t(activeUnit.nameKey)}</h3>
+              <p id="barracksUnitDesc">{t(activeUnit.descKey)}</p>
               <div className="sec-lbl">{t('barracksEnemyLabel')}</div>
-              <div id="barracksEnemyMatch" className="enemy-tag" />
+              <div id="barracksEnemyMatch" className="enemy-tag">{t(enemyMatch.nameKey)}</div>
               <p className="hint-txt">{t('barracksHint')}</p>
             </div>
           </div>
@@ -426,12 +760,47 @@ export function App() {
           <div className="role-panel">
             <h2>{t('infRolePickTitle')}</h2>
             <p className="role-sub">{t('infRolePickSub')}</p>
-            <div id="infRoleGrid" className="inf-role-grid" />
+            <div id="infRoleGrid" className="inf-role-grid">
+              {infantryRoles.map((r) => {
+                const gear = [t(r.primaryNameKey), t('weaponPistol'), t('weaponKnife')];
+                if (r.hasMedkit) gear.push(t('weaponMedkit'));
+                return (
+                  <button
+                    key={r.id}
+                    type="button"
+                    className={`inf-role-card${selectedRole === r.id ? ' selected' : ''}`}
+                    onClick={() => handleSelectRole(r.id)}
+                  >
+                    <div className="inf-rc-head">
+                      <span className="inf-rc-name">{t(r.nameKey)}</span>
+                      <span className="inf-rc-mag">{t('infRoleStatMag')}: {r.magSize}</span>
+                    </div>
+                    <div className="inf-rc-desc">{t(r.descKey)}</div>
+                    <div className="inf-rc-stats">
+                      <div className="inf-rc-stat">
+                        <span>{t('infRoleStatArmor')}</span>
+                        <div className="inf-rc-bar"><i style={{ width: `${r.uiArmor}%` }} /></div>
+                      </div>
+                      <div className="inf-rc-stat">
+                        <span>{t('infRoleStatSpeed')}</span>
+                        <div className="inf-rc-bar"><i style={{ width: `${r.uiSpeed}%` }} /></div>
+                      </div>
+                      <div className="inf-rc-stat">
+                        <span>{t('infRoleStatFirepower')}</span>
+                        <div className="inf-rc-bar"><i style={{ width: `${r.uiFirepower}%` }} /></div>
+                      </div>
+                    </div>
+                    <div className="inf-rc-gear-lbl">{t('infRoleGearLabel')}</div>
+                    <div className="inf-rc-gear">{gear.join(' · ')}</div>
+                  </button>
+                );
+              })}
+            </div>
             <div className="role-actions">
               <button type="button" className="btn" onClick={() => engineRef.current?.closeRolePicker()}>
                 {t('infRolePickBack')}
               </button>
-              <button type="button" className="btn primary" onClick={() => engineRef.current?.deploy()}>
+              <button type="button" className="btn primary" onClick={handleDeploy}>
                 {t('infRolePickDeploy')}
               </button>
             </div>
@@ -463,6 +832,100 @@ export function App() {
         </div>
         <div className="sh-hint">{t('hudInfantryControls')}</div>
       </div>
+
+      {screen === 'play' && settings.controlMode === 'mobile' && (
+        <div id="mobileControls" aria-label="Touch controls">
+          <div
+            className="touch-look-zone"
+            onPointerDown={onLookDown}
+            onPointerMove={onLookMove}
+            onPointerUp={onLookUp}
+            onPointerCancel={onLookUp}
+          />
+          <button
+            type="button"
+            className="touch-pause-btn"
+            aria-label="Pause"
+            onPointerDown={(e) => {
+              e.stopPropagation();
+              engineRef.current?.pause();
+            }}
+          >
+            II
+          </button>
+          <div
+            className="touch-joystick"
+            onPointerDown={onJoyDown}
+            onPointerMove={onJoyMove}
+            onPointerUp={onJoyUp}
+            onPointerCancel={onJoyUp}
+          >
+            <div
+              className="touch-joy-knob"
+              style={{ transform: `translate(${joyKnob.x}px, ${joyKnob.y}px)` }}
+            />
+          </div>
+          <div className="touch-actions" onPointerDown={(e) => e.stopPropagation()}>
+            <div className="touch-slots">
+              <button
+                type="button"
+                className="touch-chip"
+                onPointerDown={(e) => { e.stopPropagation(); engineRef.current?.touchSelectSlot('primary'); }}
+              >
+                1
+              </button>
+              <button
+                type="button"
+                className="touch-chip"
+                onPointerDown={(e) => { e.stopPropagation(); engineRef.current?.touchSelectSlot('pistol'); }}
+              >
+                2
+              </button>
+              <button
+                type="button"
+                className="touch-chip"
+                onPointerDown={(e) => { e.stopPropagation(); engineRef.current?.touchSelectSlot('knife'); }}
+              >
+                3
+              </button>
+              <button
+                type="button"
+                className="touch-chip"
+                onPointerDown={(e) => { e.stopPropagation(); engineRef.current?.touchHeal(); }}
+              >
+                E
+              </button>
+              <button
+                type="button"
+                className="touch-chip"
+                onPointerDown={(e) => { e.stopPropagation(); engineRef.current?.touchReload(); }}
+              >
+                R
+              </button>
+            </div>
+            <div className="touch-btn-row">
+              <button
+                type="button"
+                className={`touch-btn aim${touchAimOn ? ' active' : ''}`}
+                onPointerDown={onTouchAimToggle}
+              >
+                {t('touchAim')}
+              </button>
+              <button
+                type="button"
+                className={`touch-btn fire${touchFireOn ? ' active' : ''}`}
+                onPointerDown={onTouchFireDown}
+                onPointerUp={onTouchFireUp}
+                onPointerCancel={onTouchFireUp}
+              >
+                {t('touchFire')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <div id="fpCrosshair" className="hidden" aria-hidden="true" />
 
       <div id="infantrySniperScope" className="hidden" aria-hidden="true">
         <div className="sniper-cross-h" />
@@ -511,7 +974,48 @@ export function App() {
         </div>
       )}
 
-      <div className="version-tag">{t('versionLabel', { ver: GAME_VERSION })}</div>
+      {playerAge === null && (
+        <div className="age-gate-overlay">
+          <div className="tactical-modal age-gate-modal">
+            <h2>{t('ageGateTitle')}</h2>
+            <p className="role-sub">{t('ageGateSub')}</p>
+            <div className="age-picker-box">
+              <div className="setting-meta">
+                <span>{t('ageGateLabel')}</span>
+                <b className="age-val-badge">{draftAge}</b>
+              </div>
+              <div className="age-slider-wrap">
+                <input
+                  type="range"
+                  min={AGE_GATE_BOUNDS.min}
+                  max={AGE_GATE_BOUNDS.max}
+                  value={draftAge}
+                  onChange={(e) => setDraftAge(parseInt(e.target.value, 10))}
+                />
+                <input
+                  type="number"
+                  className="age-number-input"
+                  min={AGE_GATE_BOUNDS.min}
+                  max={AGE_GATE_BOUNDS.max}
+                  value={draftAge}
+                  onChange={(e) => {
+                    const n = parseInt(e.target.value, 10);
+                    if (Number.isFinite(n)) setDraftAge(Math.max(AGE_GATE_BOUNDS.min, Math.min(AGE_GATE_BOUNDS.max, n)));
+                  }}
+                />
+              </div>
+              <p className="age-no-effect-note">{t('ageGateHint')}</p>
+            </div>
+            <div className="role-actions">
+              <button type="button" className="btn primary wide" onClick={confirmAge}>
+                {t('ageGateConfirm')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <div className="version-tag" onClick={handleVersionTap}>{t('versionLabel', { ver: GAME_VERSION })}</div>
     </>
   );
 }

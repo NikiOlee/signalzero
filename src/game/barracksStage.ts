@@ -456,8 +456,10 @@ export function createBarracksShowcase(renderer: THREE.WebGLRenderer, isSoftware
     for (let i = 0; i < soldiers.length; i++) {
       const { rig, slot } = soldiers[i];
       const t = elapsedSec + slot.phase;
-      // Subtle breathing, looking around, and natural seated/standing shift
-      rig.body.position.y = rig.baseY + Math.sin(t * 1.45) * 0.012;
+      const breath = Math.sin(t * 1.45);
+      rig.joints.pelvis.position.y = rig.baseY + breath * 0.008;
+      rig.joints.chest.rotation.x = breath * 0.022 + (slot.pose === 'sit' ? 0.04 : 0);
+      rig.joints.chest.rotation.y = Math.sin(t * 0.48 + slot.phase) * 0.05;
       rig.head.rotation.y = Math.sin(t * 0.72 + slot.phase) * 0.22;
       rig.head.rotation.x = Math.sin(t * 0.55) * 0.06;
     }
