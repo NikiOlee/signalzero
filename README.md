@@ -16,3 +16,9 @@ npm install
 npm run dev
 ```
 Сборка: `npm run build`. Проверка типов: `npm run lint`.
+
+## Публикация на GitHub Pages
+1. Скопируйте **все** файлы из папки `infantry-game` в корень нового репозитория (включая скрытые `.github/workflows/deploy.yml`, `.gitignore` и `public/.nojekyll`).
+2. В GitHub откройте **Settings → Pages → Source** и выберите **GitHub Actions**.
+3. После push в ветку `main` (или `master`) проект автоматически соберётся с относительными путями (`base: './'`) и опубликуется из папки `dist/`.
+4. Если загружаете файлы вручную без Actions: выполните `npm install && npm run build` и публикуйте содержимое папки `dist/` (не исходный `index.html`).
