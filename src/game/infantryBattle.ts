@@ -13,6 +13,7 @@ import {
   updateSoldierSkeleton,
   type InfantryRoleId,
   type InfantryWeaponSlot,
+  type SoldierAnimParams,
   type SoldierMaterialPalette,
   type SoldierRig,
 } from './infantry';
@@ -66,10 +67,18 @@ interface ActiveSoldier {
   healAnimAmt: number;
   suppressedT: number;
   medicTarget: ActiveSoldier | null;
+  aiScanT: number;
+  cachedEnemy: ActiveSoldier | null;
+  cachedEnemyDistSq: number;
+  cachedPatient: ActiveSoldier | null;
+  cachedMedic: ActiveSoldier | null;
+  cachedMedicDistSq: number;
 }
 
 interface BloodParticle {
   mesh: THREE.Mesh;
+  baseScale: number;
+  isMist: boolean;
   vx: number;
   vy: number;
   vz: number;
@@ -81,10 +90,16 @@ interface BloodDecal {
   mesh: THREE.Mesh;
 }
 
+interface BulletVisual {
+  group: THREE.Group;
+  tail: THREE.Mesh;
+  tip: THREE.Mesh;
+}
+
 interface ActiveBullet {
   team: 'A' | 'B';
   fromPlayer: boolean;
-  mesh: THREE.Group;
+  vis: BulletVisual;
   x: number;
   y: number;
   z: number;
@@ -98,6 +113,7 @@ interface ActiveBullet {
 
 interface ImpactSpark {
   mesh: THREE.Mesh;
+  baseScale: number;
   life: number;
   maxLife: number;
 }
@@ -191,14 +207,34 @@ export class InfantryBattleController {
   private palB: SoldierMaterialPalette | null = null;
   private soldiers: ActiveSoldier[] = [];
   private bullets: ActiveBullet[] = [];
+  private bulletPool: BulletVisual[] = [];
   private sparks: ImpactSpark[] = [];
+  private sparkPool: THREE.Mesh[] = [];
   private healPulses: HealPulseFx[] = [];
   private shells: IncomingShell[] = [];
   private explosions: ExplosionFx[] = [];
   private bloodDrops: BloodParticle[] = [];
+  private bloodDropPool: THREE.Mesh[] = [];
+  private bloodMistPool: THREE.Mesh[] = [];
   private bloodDecals: BloodDecal[] = [];
+  private bloodDecalIdx = 0;
   private bloodLevel: BloodLevel = 'off';
   private animTime = 0;
+  private frameCounter = 0;
+  private readonly _animScratch: SoldierAnimParams = {
+    phase: 0,
+    speedNorm: 0,
+    sprint: false,
+    aiming: false,
+    recoil: 0,
+    reloading: false,
+    knifeSwing: 0,
+    fallT: 0,
+    idleTime: 0,
+    crouch: 0,
+    peek: 0,
+    healing: 0,
+  };
 
   private active = false;
   private barrageTimer = 2.6;
@@ -222,19 +258,19 @@ export class InfantryBattleController {
 
   private pendingTakeoverNotice = false;
 
-  // Shared FX geometries & materials
-  private readonly tracerGeo = new THREE.BoxGeometry(0.08, 0.08, 1.9);
-  private readonly bulletTipGeo = new THREE.SphereGeometry(0.09, 6, 6);
-  private readonly sparkGeo = new THREE.SphereGeometry(0.24, 6, 6);
-  private readonly healRingGeo = new THREE.RingGeometry(0.9, 1.45, 28);
+  // Shared FX geometries & materials (pooled meshes avoid per-shot allocations & shader churn)
+  private readonly tracerGeo = new THREE.BoxGeometry(0.055, 0.055, 5.2);
+  private readonly bulletTipGeo = new THREE.SphereGeometry(0.075, 5, 5);
+  private readonly sparkGeo = new THREE.SphereGeometry(0.24, 5, 5);
+  private readonly healRingGeo = new THREE.RingGeometry(0.9, 1.45, 24);
   private readonly tracerMatA = new THREE.MeshBasicMaterial({ color: 0xffe873 });
   private readonly tracerTipMatA = new THREE.MeshBasicMaterial({ color: 0xffffff });
   private readonly tracerMatB = new THREE.MeshBasicMaterial({ color: 0xff6e38 });
   private readonly tracerTipMatB = new THREE.MeshBasicMaterial({ color: 0xffd280 });
-  private readonly sparkMat = new THREE.MeshBasicMaterial({ color: 0xffc668, transparent: true, opacity: 0.9 });
-  private readonly shellGeo = new THREE.SphereGeometry(0.38, 8, 8);
+  private readonly sparkMat = new THREE.MeshBasicMaterial({ color: 0xffd06e });
+  private readonly shellGeo = new THREE.SphereGeometry(0.38, 7, 7);
   private readonly shellMat = new THREE.MeshBasicMaterial({ color: 0xff9f3a });
-  private readonly warnGeo = new THREE.RingGeometry(ARTILLERY_BLAST_RADIUS - 0.9, ARTILLERY_BLAST_RADIUS, 28);
+  private readonly warnGeo = new THREE.RingGeometry(ARTILLERY_BLAST_RADIUS - 0.9, ARTILLERY_BLAST_RADIUS, 24);
   private readonly warnMat = new THREE.MeshBasicMaterial({
     color: 0xff4526,
     transparent: true,
@@ -242,15 +278,16 @@ export class InfantryBattleController {
     side: THREE.DoubleSide,
     depthWrite: false,
   });
-  private readonly flashGeo = new THREE.SphereGeometry(3.2, 12, 10);
-  private readonly ringGeo = new THREE.RingGeometry(1.5, 4.2, 24);
-  private readonly smokeGeo = new THREE.SphereGeometry(2.8, 10, 8);
+  private readonly flashGeo = new THREE.SphereGeometry(3.2, 10, 8);
+  private readonly ringGeo = new THREE.RingGeometry(1.5, 4.2, 20);
+  private readonly smokeGeo = new THREE.SphereGeometry(2.8, 8, 7);
   private readonly dirtGeo = new THREE.DodecahedronGeometry(0.45, 0);
   private readonly dirtMat = new THREE.MeshStandardMaterial({ color: 0x4b3d2b, roughness: 0.96 });
-  private readonly bloodDropGeo = new THREE.SphereGeometry(0.068, 5, 5);
-  private readonly bloodMistGeo = new THREE.SphereGeometry(0.24, 7, 6);
-  private readonly bloodDecalGeo = new THREE.CircleGeometry(0.42, 10);
-  private readonly bloodMat = new THREE.MeshBasicMaterial({ color: 0x8f1116, transparent: true, opacity: 0.92 });
+  private readonly bloodDropGeo = new THREE.SphereGeometry(0.068, 4, 4);
+  private readonly bloodMistGeo = new THREE.SphereGeometry(0.24, 6, 5);
+  private readonly bloodDecalGeo = new THREE.CircleGeometry(0.42, 8);
+  private readonly bloodMat = new THREE.MeshBasicMaterial({ color: 0x8f1116 });
+  private readonly bloodMistMat = new THREE.MeshBasicMaterial({ color: 0x7d0f14, transparent: true, opacity: 0.45, depthWrite: false });
   private readonly bloodDecalMat = new THREE.MeshBasicMaterial({
     color: 0x5c0a0d,
     transparent: true,
@@ -282,71 +319,85 @@ export class InfantryBattleController {
 
   private clearBloodFx(): void {
     for (const bd of this.bloodDrops) {
-      this.root.remove(bd.mesh);
-      (bd.mesh.material as THREE.Material).dispose();
+      bd.mesh.visible = false;
+      if (bd.isMist) this.bloodMistPool.push(bd.mesh);
+      else this.bloodDropPool.push(bd.mesh);
     }
     this.bloodDrops.length = 0;
     for (const dc of this.bloodDecals) {
-      this.root.remove(dc.mesh);
+      dc.mesh.visible = false;
     }
-    this.bloodDecals.length = 0;
+    this.bloodDecalIdx = 0;
   }
 
   private spawnBlood(x: number, y: number, z: number, intensity = 1): void {
     if (this.bloodLevel === 'off') return;
-    const count = this.bloodLevel === 'low' ? 4 : this.bloodLevel === 'medium' ? 9 : 16;
+    const count = this.bloodLevel === 'low' ? 4 : this.bloodLevel === 'medium' ? 8 : 14;
     const actual = Math.max(2, Math.round(count * intensity));
 
     for (let i = 0; i < actual; i++) {
-      if (this.bloodDrops.length >= 110) break;
-      const mat = this.bloodMat.clone();
-      const mesh = new THREE.Mesh(this.bloodDropGeo, mat);
+      if (this.bloodDrops.length >= 90) break;
+      let mesh = this.bloodDropPool.pop();
+      if (!mesh) {
+        mesh = new THREE.Mesh(this.bloodDropGeo, this.bloodMat);
+        this.root.add(mesh);
+      }
+      mesh.visible = true;
       mesh.position.set(x, y, z);
-      const scale = 0.65 + Math.random() * (this.bloodLevel === 'high' ? 1.45 : 0.95);
+      const scale = 0.65 + Math.random() * (this.bloodLevel === 'high' ? 1.4 : 0.9);
       mesh.scale.setScalar(scale);
-      this.root.add(mesh);
       const ang = Math.random() * Math.PI * 2;
       const spd = (1.6 + Math.random() * 4.2) * (this.bloodLevel === 'high' ? 1.2 : 1.0);
       this.bloodDrops.push({
         mesh,
+        baseScale: scale,
+        isMist: false,
         vx: Math.cos(ang) * spd,
         vy: 1.4 + Math.random() * 3.8,
         vz: Math.sin(ang) * spd,
-        life: 0.35 + Math.random() * 0.35,
-        maxLife: 0.7,
+        life: 0.35 + Math.random() * 0.3,
+        maxLife: 0.65,
       });
     }
 
-    if (this.bloodLevel === 'high' && this.bloodDrops.length < 110) {
-      const mistMat = this.bloodMat.clone();
-      mistMat.opacity = 0.48;
-      const mist = new THREE.Mesh(this.bloodMistGeo, mistMat);
+    if (this.bloodLevel === 'high' && this.bloodDrops.length < 90) {
+      let mist = this.bloodMistPool.pop();
+      if (!mist) {
+        mist = new THREE.Mesh(this.bloodMistGeo, this.bloodMistMat);
+        this.root.add(mist);
+      }
+      const mScale = 0.9 + Math.random() * 0.5;
+      mist.visible = true;
       mist.position.set(x, y, z);
-      mist.scale.setScalar(0.9 + Math.random() * 0.5);
-      this.root.add(mist);
+      mist.scale.setScalar(mScale);
       this.bloodDrops.push({
         mesh: mist,
+        baseScale: mScale,
+        isMist: true,
         vx: (Math.random() - 0.5) * 0.9,
         vy: 0.6 + Math.random() * 0.6,
         vz: (Math.random() - 0.5) * 0.9,
-        life: 0.32,
-        maxLife: 0.32,
+        life: 0.3,
+        maxLife: 0.3,
       });
     }
 
     if (this.bloodLevel === 'medium' || this.bloodLevel === 'high') {
-      const decal = new THREE.Mesh(this.bloodDecalGeo, this.bloodDecalMat);
       const gy = this.world.heightAt(x, z) + 0.04;
+      let decal: THREE.Mesh;
+      if (this.bloodDecals.length < 40) {
+        decal = new THREE.Mesh(this.bloodDecalGeo, this.bloodDecalMat);
+        this.root.add(decal);
+        this.bloodDecals.push({ mesh: decal });
+      } else {
+        decal = this.bloodDecals[this.bloodDecalIdx].mesh;
+        this.bloodDecalIdx = (this.bloodDecalIdx + 1) % 40;
+      }
+      decal.visible = true;
       decal.position.set(x + (Math.random() - 0.5) * 0.45, gy, z + (Math.random() - 0.5) * 0.45);
       const s = (this.bloodLevel === 'high' ? 1.15 : 0.72) * (0.75 + Math.random() * 0.65);
       decal.scale.setScalar(s);
       decal.rotation.y = Math.random() * Math.PI * 2;
-      this.root.add(decal);
-      this.bloodDecals.push({ mesh: decal });
-      if (this.bloodDecals.length > 48) {
-        const oldest = this.bloodDecals.shift();
-        if (oldest) this.root.remove(oldest.mesh);
-      }
     }
   }
 
@@ -777,7 +828,7 @@ export class InfantryBattleController {
         this.playerReloadT = PISTOL_RELOAD_SEC;
         this.playerReloadDur = PISTOL_RELOAD_SEC;
       }
-      this.spawnPlayerShot(p, origin, dir, 210, 28, 62, 0.018, visualOrigin);
+      this.spawnPlayerShot(p, origin, dir, 680, 28, 62, 0.018, visualOrigin);
       cb.onRifleShot?.(4);
       cb.onShake?.(0.022);
       return { fired: true, hit: false, kill: false };
@@ -957,6 +1008,12 @@ export class InfantryBattleController {
       healAnimAmt: 0,
       suppressedT: 0,
       medicTarget: null,
+      aiScanT: Math.random() * 0.28,
+      cachedEnemy: null,
+      cachedEnemyDistSq: Infinity,
+      cachedPatient: null,
+      cachedMedic: null,
+      cachedMedicDistSq: Infinity,
     });
   }
 
@@ -972,20 +1029,27 @@ export class InfantryBattleController {
     dmg: number,
     headDmg: number,
   ): void {
-    const group = new THREE.Group();
-    const tail = new THREE.Mesh(this.tracerGeo, team === 'A' ? this.tracerMatA : this.tracerMatB);
-    tail.position.z = -1.45;
-    const tip = new THREE.Mesh(this.bulletTipGeo, team === 'A' ? this.tracerTipMatA : this.tracerTipMatB);
-    tip.position.z = 0.2;
-    group.add(tail, tip);
-    group.position.set(ax, ay, az);
+    let vis = this.bulletPool.pop();
+    if (!vis) {
+      const group = new THREE.Group();
+      const tail = new THREE.Mesh(this.tracerGeo, this.tracerMatA);
+      tail.position.z = -2.6;
+      const tip = new THREE.Mesh(this.bulletTipGeo, this.tracerTipMatA);
+      tip.position.z = 0.2;
+      group.add(tail, tip);
+      this.root.add(group);
+      vis = { group, tail, tip };
+    }
+    vis.tail.material = team === 'A' ? this.tracerMatA : this.tracerMatB;
+    vis.tip.material = team === 'A' ? this.tracerTipMatA : this.tracerTipMatB;
+    vis.group.visible = true;
+    vis.group.position.set(ax, ay, az);
     this._tmpDir.set(ax + vx, ay + vy, az + vz);
-    group.lookAt(this._tmpDir);
-    this.root.add(group);
+    vis.group.lookAt(this._tmpDir);
     this.bullets.push({
       team,
       fromPlayer,
-      mesh: group,
+      vis,
       x: ax,
       y: ay,
       z: az,
@@ -994,17 +1058,21 @@ export class InfantryBattleController {
       vz,
       dmg,
       headDmg,
-      life: 1.6,
+      life: 0.45,
     });
   }
 
   private spawnSpark(x: number, y: number, z: number, scale = 1): void {
-    if (this.sparks.length >= 32) return;
-    const mesh = new THREE.Mesh(this.sparkGeo, this.sparkMat.clone());
+    if (this.sparks.length >= 28) return;
+    let mesh = this.sparkPool.pop();
+    if (!mesh) {
+      mesh = new THREE.Mesh(this.sparkGeo, this.sparkMat);
+      this.root.add(mesh);
+    }
+    mesh.visible = true;
     mesh.position.set(x, y, z);
     mesh.scale.setScalar(scale);
-    this.root.add(mesh);
-    this.sparks.push({ mesh, life: 0.11, maxLife: 0.11 });
+    this.sparks.push({ mesh, baseScale: scale, life: 0.11, maxLife: 0.11 });
   }
 
   private launchBlindBarrage(focusPos: THREE.Vector3): void {
@@ -1079,10 +1147,10 @@ export class InfantryBattleController {
     this.root.add(smoke);
 
     const debris: ExplosionFx['debris'] = [];
-    for (let i = 0; i < 16; i++) {
+    for (let i = 0; i < 10; i++) {
       const dm = new THREE.Mesh(this.dirtGeo, this.dirtMat);
       dm.position.set(x, y + 0.8, z);
-      const a = (Math.PI * 2 * i) / 16 + (Math.random() - 0.5) * 0.3;
+      const a = (Math.PI * 2 * i) / 10 + (Math.random() - 0.5) * 0.3;
       const spd = 8 + Math.random() * 14;
       dm.scale.setScalar(0.7 + Math.random() * 1.15);
       this.root.add(dm);
@@ -1198,6 +1266,7 @@ export class InfantryBattleController {
     cb: InfantryBattleCallbacks,
   ): void {
     if (!this.active) return;
+    this.frameCounter++;
 
     // 1. Periodic blind artillery barrages
     this.barrageTimer -= dt;
@@ -1271,13 +1340,14 @@ export class InfantryBattleController {
       }
     }
 
-    // 4. Step real flying bullets with swept segment collision & class armor multiplier
+    // 4. Step ultra-fast flying bullets with swept segment collision (zero tunneling) & pooled tracer reuse
+    const soldierCount = this.soldiers.length;
     for (let i = this.bullets.length - 1; i >= 0; i--) {
       const b = this.bullets[i];
       const ox = b.x;
       const oy = b.y;
       const oz = b.z;
-      b.vy -= 2.2 * dt;
+      b.vy -= 1.2 * dt;
       const nx = ox + b.vx * dt;
       const ny = oy + b.vy * dt;
       const nz = oz + b.vz * dt;
@@ -1285,52 +1355,55 @@ export class InfantryBattleController {
       const segY = ny - oy;
       const segZ = nz - oz;
       const segLenSq = Math.max(1e-6, segX * segX + segY * segY + segZ * segZ);
+      const hitRad = b.fromPlayer ? 0.85 : 0.62;
+      const hitRadSq = hitRad * hitRad;
 
       let hit = false;
-      for (let j = 0; j < this.soldiers.length; j++) {
+      for (let j = 0; j < soldierCount; j++) {
         const s = this.soldiers[j];
         if (!s.alive || s.team === b.team) continue;
-        const proj = Math.max(
-          0,
-          Math.min(1, ((s.x - ox) * segX + (s.y + 1.1 - oy) * segY + (s.z - oz) * segZ) / segLenSq),
-        );
+        const projRaw = ((s.x - ox) * segX + (s.y + 1.1 - oy) * segY + (s.z - oz) * segZ) / segLenSq;
+        const proj = projRaw < 0 ? 0 : projRaw > 1 ? 1 : projRaw;
         const cx = ox + segX * proj;
         const cy = oy + segY * proj;
         const cz = oz + segZ * proj;
-        const hitRad = b.fromPlayer ? 0.85 : 0.62;
-        const distXZ = Math.hypot(cx - s.x, cz - s.z);
-        // Ducking behind cover lowers soldier silhouette & hitbox height
-        const effCrouch = Math.max(0, s.crouchAmt - s.peekAmt * 0.52);
-        const topY = s.y + 2.08 - effCrouch * 0.66;
-        if (distXZ <= 3.6 && cy >= s.y - 0.5 && cy <= s.y + 3.0) {
-          s.suppressedT = Math.max(s.suppressedT, 2.2);
+        const dx = cx - s.x;
+        const dz = cz - s.z;
+        const distSqXZ = dx * dx + dz * dz;
+        if (distSqXZ > 12.96) continue;
+        if (cy >= s.y - 0.5 && cy <= s.y + 3.0) {
+          if (s.suppressedT < 2.2) s.suppressedT = 2.2;
         }
-        if (distXZ <= hitRad && cy >= s.y - 0.1 && cy <= topY) {
-          const isHead = cy >= topY - 0.54;
-          const armorMult = getInfantryRole(s.role).damageTakenMult;
-          s.hp -= (isHead ? b.headDmg : b.dmg) * armorMult;
-          s.suppressedT = Math.max(s.suppressedT, 3.8);
-          this.spawnSpark(cx, cy, cz, isHead ? 1.45 : 0.95);
-          this.spawnBlood(cx, cy, cz, isHead ? 1.4 : 0.95);
-          if (s.hp <= 0) {
-            this.killSoldier(s, b.team);
-            if (b.fromPlayer) this.playerKills++;
+        if (distSqXZ <= hitRadSq && cy >= s.y - 0.1) {
+          const effCrouch = Math.max(0, s.crouchAmt - s.peekAmt * 0.52);
+          const topY = s.y + 2.08 - effCrouch * 0.66;
+          if (cy <= topY) {
+            const isHead = cy >= topY - 0.54;
+            const armorMult = getInfantryRole(s.role).damageTakenMult;
+            s.hp -= (isHead ? b.headDmg : b.dmg) * armorMult;
+            s.suppressedT = Math.max(s.suppressedT, 3.8);
+            this.spawnSpark(cx, cy, cz, isHead ? 1.45 : 0.95);
+            this.spawnBlood(cx, cy, cz, isHead ? 1.4 : 0.95);
+            if (s.hp <= 0) {
+              this.killSoldier(s, b.team);
+              if (b.fromPlayer) this.playerKills++;
+            }
+            hit = true;
+            break;
           }
-          hit = true;
-          break;
         }
       }
 
       if (!hit && b.team === 'B' && this.player && this.player.alive) {
         const p = this.player;
-        const proj = Math.max(
-          0,
-          Math.min(1, ((p.x - ox) * segX + (p.y + 1.1 - oy) * segY + (p.z - oz) * segZ) / segLenSq),
-        );
+        const projRaw = ((p.x - ox) * segX + (p.y + 1.1 - oy) * segY + (p.z - oz) * segZ) / segLenSq;
+        const proj = projRaw < 0 ? 0 : projRaw > 1 ? 1 : projRaw;
         const cx = ox + segX * proj;
         const cy = oy + segY * proj;
         const cz = oz + segZ * proj;
-        if (Math.hypot(cx - p.x, cz - p.z) <= 0.65 && cy >= p.y - 0.1 && cy <= p.y + 2.0) {
+        const dx = cx - p.x;
+        const dz = cz - p.z;
+        if (dx * dx + dz * dz <= 0.4225 && cy >= p.y - 0.1 && cy <= p.y + 2.0) {
           const armorMult = getInfantryRole(p.role).damageTakenMult;
           p.hp = Math.max(0, p.hp - b.dmg * armorMult);
           cb.onShake?.(0.28);
@@ -1347,9 +1420,12 @@ export class InfantryBattleController {
         }
       }
 
-      if (!hit && ny <= this.world.heightAt(nx, nz)) {
-        this.spawnSpark(nx, this.world.heightAt(nx, nz) + 0.12, nz, 0.8);
-        hit = true;
+      if (!hit) {
+        const groundY = this.world.heightAt(nx, nz);
+        if (ny <= groundY) {
+          this.spawnSpark(nx, groundY + 0.12, nz, 0.8);
+          hit = true;
+        }
       }
 
       b.x = nx;
@@ -1357,26 +1433,27 @@ export class InfantryBattleController {
       b.z = nz;
       b.life -= dt;
       if (hit || b.life <= 0) {
-        this.root.remove(b.mesh);
+        b.vis.group.visible = false;
+        this.bulletPool.push(b.vis);
         this.bullets.splice(i, 1);
       } else {
-        b.mesh.position.set(nx, ny, nz);
+        b.vis.group.position.set(nx, ny, nz);
         this._tmpDir.set(nx + b.vx, ny + b.vy, nz + b.vz);
-        b.mesh.lookAt(this._tmpDir);
+        b.vis.group.lookAt(this._tmpDir);
       }
     }
 
-    // 4b. Step impact sparks
+    // 4b. Step pooled impact sparks (scale fade avoids material cloning/disposal)
     for (let i = this.sparks.length - 1; i >= 0; i--) {
       const sp = this.sparks[i];
       sp.life -= dt;
-      const u = Math.max(0, sp.life / sp.maxLife);
-      (sp.mesh.material as THREE.MeshBasicMaterial).opacity = u;
-      sp.mesh.scale.setScalar(0.6 + (1 - u) * 1.1);
       if (sp.life <= 0) {
-        this.root.remove(sp.mesh);
-        (sp.mesh.material as THREE.Material).dispose();
+        sp.mesh.visible = false;
+        this.sparkPool.push(sp.mesh);
         this.sparks.splice(i, 1);
+      } else {
+        const u = sp.life / sp.maxLife;
+        sp.mesh.scale.setScalar(sp.baseScale * (0.35 + u * 1.15));
       }
     }
 
@@ -1394,74 +1471,163 @@ export class InfantryBattleController {
       }
     }
 
-    // 4d. Step blood droplets
+    // 4d. Step pooled blood droplets (scale fade avoids material cloning/disposal)
     for (let i = this.bloodDrops.length - 1; i >= 0; i--) {
       const bd = this.bloodDrops[i];
       bd.life -= dt;
-      bd.vy -= 14.5 * dt;
-      bd.mesh.position.x += bd.vx * dt;
-      bd.mesh.position.y += bd.vy * dt;
-      bd.mesh.position.z += bd.vz * dt;
-      const u = Math.max(0, bd.life / bd.maxLife);
-      (bd.mesh.material as THREE.MeshBasicMaterial).opacity = Math.min(0.92, u * 1.4);
       if (bd.life <= 0) {
-        this.root.remove(bd.mesh);
-        (bd.mesh.material as THREE.Material).dispose();
+        bd.mesh.visible = false;
+        if (bd.isMist) this.bloodMistPool.push(bd.mesh);
+        else this.bloodDropPool.push(bd.mesh);
         this.bloodDrops.splice(i, 1);
+      } else {
+        bd.vy -= 14.5 * dt;
+        bd.mesh.position.x += bd.vx * dt;
+        bd.mesh.position.y += bd.vy * dt;
+        bd.mesh.position.z += bd.vz * dt;
+        const u = bd.life / bd.maxLife;
+        bd.mesh.scale.setScalar(bd.baseScale * (0.25 + u * 0.75));
       }
     }
 
-    // 5. Step infantry AI with trench cover, peeking, suppression, wounded seeking medics & medic healing animations!
-    for (let i = 0; i < this.soldiers.length; i++) {
+    // 5. Step infantry AI with throttled target scanning, squared-distance checks & skeleton LOD throttling
+    const anim = this._animScratch;
+    const fc = this.frameCounter;
+    for (let i = 0; i < soldierCount; i++) {
       const s = this.soldiers[i];
       if (!s.alive) {
+        if (s.fallT >= 1) continue; // Settled corpse — skip skeleton math completely!
         s.fallT = Math.min(1, s.fallT + dt * 2.5);
         s.rig.root.rotation.x = 0;
         if (s.rig.medkitGroup.visible) setSoldierWeaponSlotVisible(s.rig, 'primary');
-        updateSoldierSkeleton(s.rig, {
-          phase: s.walkPhase,
-          speedNorm: 0,
-          sprint: false,
-          aiming: false,
-          recoil: 0,
-          reloading: false,
-          knifeSwing: 0,
-          fallT: s.fallT,
-          idleTime: this.animTime + i * 0.37,
-          crouch: 0,
-          peek: 0,
-          healing: 0,
-        });
+        anim.phase = s.walkPhase;
+        anim.speedNorm = 0;
+        anim.sprint = false;
+        anim.aiming = false;
+        anim.recoil = 0;
+        anim.reloading = false;
+        anim.knifeSwing = 0;
+        anim.fallT = s.fallT;
+        anim.idleTime = this.animTime + i * 0.37;
+        anim.crouch = 0;
+        anim.peek = 0;
+        anim.healing = 0;
+        updateSoldierSkeleton(s.rig, anim);
         continue;
       }
       s.recoil = Math.max(0, s.recoil - dt * 5.8);
       s.suppressedT = Math.max(0, s.suppressedT - dt);
       s.healCd = Math.max(0, s.healCd - dt);
       s.stateTimer -= dt;
+      s.aiScanT -= dt;
 
       const roleSpec = getInfantryRole(s.role);
 
-      // Find nearest living enemy soldier
-      let best: ActiveSoldier | null = null;
-      let bestDist = Infinity;
-      for (let j = 0; j < this.soldiers.length; j++) {
-        const o = this.soldiers[j];
-        if (!o.alive || o.team === s.team) continue;
-        const d = Math.hypot(o.x - s.x, o.z - s.z);
-        if (d < bestDist) {
-          bestDist = d;
-          best = o;
+      // Refresh nearest enemy/patient/medic periodically (staggered) or immediately if cached target died
+      const needsRescan = s.aiScanT <= 0 || !s.cachedEnemy || !s.cachedEnemy.alive;
+      if (needsRescan) {
+        s.aiScanT = 0.22 + (i % 5) * 0.03;
+        let bestCand: ActiveSoldier | null = null;
+        let bestDistSq = Infinity;
+        for (let j = 0; j < soldierCount; j++) {
+          const o = this.soldiers[j];
+          if (!o.alive || o.team === s.team) continue;
+          const dx = o.x - s.x;
+          const dz = o.z - s.z;
+          const dSq = dx * dx + dz * dz;
+          if (dSq < bestDistSq) {
+            bestDistSq = dSq;
+            bestCand = o;
+          }
         }
-      }
-      if (s.team === 'B' && this.player && this.player.alive) {
-        const pd = Math.hypot(this.player.x - s.x, this.player.z - s.z);
-        if (pd < bestDist) {
-          bestDist = pd;
-          best = this.player;
+        if (s.team === 'B' && this.player && this.player.alive) {
+          const pdx = this.player.x - s.x;
+          const pdz = this.player.z - s.z;
+          const pdSq = pdx * pdx + pdz * pdz;
+          if (pdSq < bestDistSq) {
+            bestDistSq = pdSq;
+            bestCand = this.player;
+          }
+        }
+        s.cachedEnemy = bestCand;
+        s.cachedEnemyDistSq = bestDistSq;
+
+        if (roleSpec.hasMedkit) {
+          let patient: ActiveSoldier | null = null;
+          let patientScore = Infinity;
+          for (let j = 0; j < soldierCount; j++) {
+            const ally = this.soldiers[j];
+            if (!ally.alive || ally.team !== s.team || ally === s) continue;
+            if (ally.hp >= ally.maxHp * 0.78) continue;
+            const dx = ally.x - s.x;
+            const dz = ally.z - s.z;
+            const dSq = dx * dx + dz * dz;
+            if (dSq < 5184) {
+              const score = Math.sqrt(dSq) * (0.4 + ally.hp / ally.maxHp);
+              if (score < patientScore) {
+                patientScore = score;
+                patient = ally;
+              }
+            }
+          }
+          if (
+            this.player &&
+            this.player.alive &&
+            this.player.team === s.team &&
+            this.player.hp < this.player.maxHp * 0.78
+          ) {
+            const pdx = this.player.x - s.x;
+            const pdz = this.player.z - s.z;
+            const pdSq = pdx * pdx + pdz * pdz;
+            if (pdSq < 3025) {
+              const score = Math.sqrt(pdSq) * 0.35;
+              if (score < patientScore) patient = this.player;
+            }
+          }
+          s.cachedPatient = patient;
+          s.cachedMedic = null;
+        } else if (s.hp < s.maxHp * 0.62) {
+          let bestMed: ActiveSoldier | null = null;
+          let bestMedDistSq = 4096;
+          for (let j = 0; j < soldierCount; j++) {
+            const ally = this.soldiers[j];
+            if (!ally.alive || ally.team !== s.team || ally === s) continue;
+            if (!getInfantryRole(ally.role).hasMedkit) continue;
+            const dx = ally.x - s.x;
+            const dz = ally.z - s.z;
+            const dSq = dx * dx + dz * dz;
+            if (dSq < bestMedDistSq) {
+              bestMedDistSq = dSq;
+              bestMed = ally;
+            }
+          }
+          if (
+            this.player &&
+            this.player.alive &&
+            this.player.team === s.team &&
+            getInfantryRole(this.player.role).hasMedkit
+          ) {
+            const pdx = this.player.x - s.x;
+            const pdz = this.player.z - s.z;
+            const pdSq = pdx * pdx + pdz * pdz;
+            if (pdSq < bestMedDistSq) {
+              bestMedDistSq = pdSq;
+              bestMed = this.player;
+            }
+          }
+          s.cachedMedic = bestMed;
+          s.cachedMedicDistSq = bestMedDistSq;
+          s.cachedPatient = null;
+        } else {
+          s.cachedMedic = null;
+          s.cachedPatient = null;
         }
       }
 
-      // Helper to fire a shot at the target enemy
+      const best = s.cachedEnemy && s.cachedEnemy.alive ? s.cachedEnemy : null;
+      const bestDist = best ? Math.hypot(best.x - s.x, best.z - s.z) : Infinity;
+
+      // Helper to fire a shot at the target enemy (near-instant ballistic velocities!)
       const tryFireAtBest = () => {
         if (!best) return;
         s.fireCd -= dt;
@@ -1482,7 +1648,7 @@ export class InfantryBattleController {
           const bdy = aimY - sy0;
           const bdz = aimZ - sz0;
           const bLen = Math.max(1e-4, Math.hypot(bdx, bdy, bdz));
-          const bSpd = s.role === 'sniper' ? 280 : 175;
+          const bSpd = s.role === 'sniper' ? 1150 : 780;
           const botDmg = best === this.player ? Math.round(roleSpec.bulletDmg * 0.28) : Math.round(roleSpec.bulletDmg * 0.62);
           const botHeadDmg = best === this.player ? Math.round(roleSpec.headDmg * 0.25) : Math.round(roleSpec.headDmg * 0.52);
           this.spawnBullet(
@@ -1497,8 +1663,9 @@ export class InfantryBattleController {
             botDmg,
             botHeadDmg,
           );
-          const distToPlayer = Math.hypot(s.x - listenerPos.x, s.z - listenerPos.z);
-          if (distToPlayer < 135) cb.onRifleShot?.(distToPlayer);
+          const pDx = s.x - listenerPos.x;
+          const pDz = s.z - listenerPos.z;
+          if (pDx * pDx + pDz * pDz < 18225) cb.onRifleShot?.(Math.sqrt(pDx * pDx + pDz * pDz));
         }
       };
 
@@ -1526,35 +1693,9 @@ export class InfantryBattleController {
 
       // ---------- A) MEDIC AI: seek wounded allies & kneel to bandage them ----------
       if (roleSpec.hasMedkit) {
-        let patient: ActiveSoldier | null = null;
-        let patientScore = Infinity;
-        for (let j = 0; j < this.soldiers.length; j++) {
-          const ally = this.soldiers[j];
-          if (!ally.alive || ally.team !== s.team || ally === s) continue;
-          if (ally.hp >= ally.maxHp * 0.78) continue;
-          const d = Math.hypot(ally.x - s.x, ally.z - s.z);
-          if (d < 72) {
-            const score = d * (0.4 + ally.hp / ally.maxHp);
-            if (score < patientScore) {
-              patientScore = score;
-              patient = ally;
-            }
-          }
-        }
-        if (
-          this.player &&
-          this.player.alive &&
-          this.player.team === s.team &&
-          this.player.hp < this.player.maxHp * 0.78
-        ) {
-          const pd = Math.hypot(this.player.x - s.x, this.player.z - s.z);
-          if (pd < 55) {
-            const score = pd * 0.35;
-            if (score < patientScore) {
-              patient = this.player;
-            }
-          }
-        }
+        const patient = s.cachedPatient && s.cachedPatient.alive && s.cachedPatient.hp < s.cachedPatient.maxHp * 0.96
+          ? s.cachedPatient
+          : null;
 
         if (s.aiState === 'medic_heal') {
           const curTarget = s.medicTarget;
@@ -1612,30 +1753,8 @@ export class InfantryBattleController {
         s.aiState !== 'medic_heal' &&
         s.aiState !== 'medic_move'
       ) {
-        let bestMedic: ActiveSoldier | null = null;
-        let bestMedDist = 64;
-        for (let j = 0; j < this.soldiers.length; j++) {
-          const ally = this.soldiers[j];
-          if (!ally.alive || ally.team !== s.team || ally === s) continue;
-          if (!getInfantryRole(ally.role).hasMedkit) continue;
-          const d = Math.hypot(ally.x - s.x, ally.z - s.z);
-          if (d < bestMedDist) {
-            bestMedDist = d;
-            bestMedic = ally;
-          }
-        }
-        if (
-          this.player &&
-          this.player.alive &&
-          this.player.team === s.team &&
-          getInfantryRole(this.player.role).hasMedkit
-        ) {
-          const pd = Math.hypot(this.player.x - s.x, this.player.z - s.z);
-          if (pd < bestMedDist) {
-            bestMedDist = pd;
-            bestMedic = this.player;
-          }
-        }
+        const bestMedic = s.cachedMedic && s.cachedMedic.alive ? s.cachedMedic : null;
+        const bestMedDist = bestMedic ? Math.hypot(bestMedic.x - s.x, bestMedic.z - s.z) : Infinity;
 
         if (bestMedic) {
           s.aiState = 'seek_medic';
@@ -1773,27 +1892,34 @@ export class InfantryBattleController {
       s.peekAmt += (peekTarget - s.peekAmt) * blendRate;
       s.healAnimAmt += (healTarget - s.healAnimAmt) * blendRate;
 
-      updateSoldierSkeleton(s.rig, {
-        phase: s.walkPhase,
-        speedNorm,
-        sprint: isSprinting,
-        aiming: aimingFlag,
-        recoil: s.recoil,
-        reloading: s.aiState === 'in_cover' && s.stateTimer < 0.7 && s.suppressedT > 0,
-        knifeSwing: 0,
-        fallT: 0,
-        idleTime: this.animTime + i * 0.43,
-        crouch: s.crouchAmt,
-        peek: s.peekAmt,
-        healing: s.healAnimAmt,
-      });
+      // Reuse scratch object & throttle distant soldiers (> 65m) to every 2nd frame for smooth 40x40 performance
+      const ldx = s.x - listenerPos.x;
+      const ldz = s.z - listenerPos.z;
+      if (ldx * ldx + ldz * ldz <= 4225 || ((i + fc) & 1) === 0) {
+        anim.phase = s.walkPhase;
+        anim.speedNorm = speedNorm;
+        anim.sprint = isSprinting;
+        anim.aiming = aimingFlag;
+        anim.recoil = s.recoil;
+        anim.reloading = s.aiState === 'in_cover' && s.stateTimer < 0.7 && s.suppressedT > 0;
+        anim.knifeSwing = 0;
+        anim.fallT = 0;
+        anim.idleTime = this.animTime + i * 0.43;
+        anim.crouch = s.crouchAmt;
+        anim.peek = s.peekAmt;
+        anim.healing = s.healAnimAmt;
+        updateSoldierSkeleton(s.rig, anim);
+      }
 
-      for (const tk of allTanks) {
-        if (!tk.alive) continue;
-        const d = Math.hypot(s.x - tk.root.position.x, s.z - tk.root.position.z);
-        if (d < 3.6 && s.team !== tk.team) {
-          this.killSoldier(s, tk.team);
-          break;
+      if (allTanks.length > 0) {
+        for (const tk of allTanks) {
+          if (!tk.alive) continue;
+          const tdx = s.x - tk.root.position.x;
+          const tdz = s.z - tk.root.position.z;
+          if (tdx * tdx + tdz * tdz < 12.96 && s.team !== tk.team) {
+            this.killSoldier(s, tk.team);
+            break;
+          }
         }
       }
 
@@ -1810,11 +1936,14 @@ export class InfantryBattleController {
     }
     for (const s of this.soldiers) this.root.remove(s.rig.root);
     this.soldiers.length = 0;
-    for (const b of this.bullets) this.root.remove(b.mesh);
+    for (const b of this.bullets) {
+      b.vis.group.visible = false;
+      this.bulletPool.push(b.vis);
+    }
     this.bullets.length = 0;
     for (const sp of this.sparks) {
-      this.root.remove(sp.mesh);
-      (sp.mesh.material as THREE.Material).dispose();
+      sp.mesh.visible = false;
+      this.sparkPool.push(sp.mesh);
     }
     this.sparks.length = 0;
     for (const hp of this.healPulses) {
@@ -1844,6 +1973,16 @@ export class InfantryBattleController {
 
   dispose(): void {
     this.stop();
+    for (const vis of this.bulletPool) this.root.remove(vis.group);
+    this.bulletPool.length = 0;
+    for (const sp of this.sparkPool) this.root.remove(sp);
+    this.sparkPool.length = 0;
+    for (const bd of this.bloodDropPool) this.root.remove(bd);
+    this.bloodDropPool.length = 0;
+    for (const bm of this.bloodMistPool) this.root.remove(bm);
+    this.bloodMistPool.length = 0;
+    for (const dc of this.bloodDecals) this.root.remove(dc.mesh);
+    this.bloodDecals.length = 0;
     this.scene.remove(this.root);
     this.sharedGeos.dispose();
     this.tracerGeo.dispose();
@@ -1868,6 +2007,7 @@ export class InfantryBattleController {
     this.bloodMistGeo.dispose();
     this.bloodDecalGeo.dispose();
     this.bloodMat.dispose();
+    this.bloodMistMat.dispose();
     this.bloodDecalMat.dispose();
   }
 }

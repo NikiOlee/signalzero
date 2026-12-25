@@ -101,16 +101,19 @@ export function mountSignalZero(mount: HTMLElement, cb: EngineCallbacks): Signal
       return;
     }
     const maxDpr = window.devicePixelRatio || 1;
-    const highCap = isTouchDevice ? 1.5 : 2;
+    const highCap = isTouchDevice ? 1.5 : 1.75;
     if (quality === 'low') {
       renderer.setPixelRatio(Math.min(maxDpr, 0.85));
       renderer.shadowMap.enabled = false;
+      renderer.shadowMap.autoUpdate = false;
     } else if (quality === 'medium') {
       renderer.setPixelRatio(Math.min(maxDpr, 1.25));
       renderer.shadowMap.enabled = true;
+      renderer.shadowMap.autoUpdate = true;
     } else {
       renderer.setPixelRatio(Math.min(maxDpr, highCap));
       renderer.shadowMap.enabled = true;
+      renderer.shadowMap.autoUpdate = true;
     }
     renderer.setSize(window.innerWidth, window.innerHeight);
   };
@@ -242,9 +245,43 @@ export function mountSignalZero(mount: HTMLElement, cb: EngineCallbacks): Signal
   const _aimDir = new THREE.Vector3();
   const _muzzleWorld = new THREE.Vector3();
   const _tabletFeedPos = new THREE.Vector3();
+  let lastCamFov = camera.fov;
+  let lastCamNear = camera.near;
+  const setCameraLens = (fov: number, near: number) => {
+    if (Math.abs(fov - lastCamFov) > 0.01 || Math.abs(near - lastCamNear) > 0.001) {
+      camera.fov = fov;
+      camera.near = near;
+      lastCamFov = fov;
+      lastCamNear = near;
+      camera.updateProjectionMatrix();
+    }
+  };
+  const infCb = {
+    onArtilleryIncoming: (d: number) => AudioSys.artilleryIncoming(d),
+    onArtilleryBoom: (d: number) => AudioSys.artilleryBoom(d),
+    onRifleShot: (d: number) => AudioSys.rifleCrack(d),
+    onShake: (amt: number) => {
+      shake = Math.max(shake, amt);
+    },
+  };
+  const hudEls = {
+    aliveA: document.getElementById('infHudAliveA'),
+    aliveB: document.getElementById('infHudAliveB'),
+    badge: document.getElementById('shRoleBadge'),
+    hpVal: document.getElementById('shHpVal'),
+    hpFill: document.getElementById('shHpFill'),
+    ammoVal: document.getElementById('shAmmoVal'),
+    killsVal: document.getElementById('shKillsVal'),
+    s1: document.getElementById('shSlotPrimary'),
+    s2: document.getElementById('shSlotPistol'),
+    s3: document.getElementById('shSlotKnife'),
+    s4: document.getElementById('shSlotMedkit'),
+    crosshair: document.getElementById('fpCrosshair'),
+    sniperScope: document.getElementById('infantrySniperScope'),
+  };
 
   const setFpCrosshairVisible = (vis: boolean) => {
-    document.getElementById('fpCrosshair')?.classList.toggle('hidden', !vis);
+    (hudEls.crosshair ?? document.getElementById('fpCrosshair'))?.classList.toggle('hidden', !vis);
   };
 
   const ensureFpViewmodel = (role: InfantryRoleId) => {
@@ -620,14 +657,9 @@ export function mountSignalZero(mount: HTMLElement, cb: EngineCallbacks): Signal
       menuHeroGroup.visible = false;
       if (fpVm) fpVm.root.visible = false;
       setFpCrosshairVisible(false);
-      if (camera.near !== 0.3) {
-        camera.near = 0.3;
-        camera.updateProjectionMatrix();
-      }
       barracksShowcase.update(dt, simTime);
       const r = 10.5;
-      camera.fov = 52;
-      camera.updateProjectionMatrix();
+      setCameraLens(52, 0.3);
       camera.position.set(Math.sin(barracksYaw) * r, 2.2 + barracksPitch * 4, Math.cos(barracksYaw) * r);
       camera.lookAt(0, 1.35, -1.5);
       renderer.render(barracksShowcase.scene, camera);
@@ -665,10 +697,6 @@ export function mountSignalZero(mount: HTMLElement, cb: EngineCallbacks): Signal
       }
       if (fpVm) fpVm.root.visible = false;
       setFpCrosshairVisible(false);
-      if (camera.near !== 0.3) {
-        camera.near = 0.3;
-        camera.updateProjectionMatrix();
-      }
       if (menuAutoSpinPause > 0) menuAutoSpinPause = Math.max(0, menuAutoSpinPause - dt);
       else menuYaw += dt * 0.14;
       const heroY = world.heightAt(MENU_HERO_X, MENU_HERO_Z);
@@ -681,8 +709,7 @@ export function mountSignalZero(mount: HTMLElement, cb: EngineCallbacks): Signal
       const camZ = MENU_HERO_Z + Math.cos(menuYaw) * horizR;
       const minY = world.heightAt(camX, camZ) + (isSniperMenu ? 0.45 : 0.65);
       const camY = Math.max(minY, lookY + Math.sin(effPitch) * effDist);
-      camera.fov = isSniperMenu ? 40 : 44;
-      camera.updateProjectionMatrix();
+      setCameraLens(isSniperMenu ? 40 : 44, 0.3);
       camera.position.set(camX, camY, camZ);
       camera.lookAt(MENU_HERO_X, lookY, MENU_HERO_Z);
       renderer.render(scene, camera);
@@ -707,14 +734,6 @@ export function mountSignalZero(mount: HTMLElement, cb: EngineCallbacks): Signal
     const rgt = tabActive ? 0 : Math.max(-1, Math.min(1, kbRgt + touchRgt));
     const sprint = !tabActive && Boolean(keys['ShiftLeft'] || keys['ShiftRight'] || touchSprint);
     const playerPos = infantryBattle.updatePlayer(dt, fwd, rgt, sprint, camYaw);
-    const infCb = {
-      onArtilleryIncoming: (d: number) => AudioSys.artilleryIncoming(d),
-      onArtilleryBoom: (d: number) => AudioSys.artilleryBoom(d),
-      onRifleShot: (d: number) => AudioSys.rifleCrack(d),
-      onShake: (amt: number) => {
-        shake = Math.max(shake, amt);
-      },
-    };
     if (!matchEnded) infantryBattle.update(dt, [], playerPos, infCb);
 
     const st = infantryBattle.getStats();
@@ -751,10 +770,7 @@ export function mountSignalZero(mount: HTMLElement, cb: EngineCallbacks): Signal
     if (tabletCutscene.isActive()) {
       if (fpVm) fpVm.root.visible = false;
       setFpCrosshairVisible(false);
-      if (camera.near !== 0.3) {
-        camera.near = 0.3;
-        camera.updateProjectionMatrix();
-      }
+      setCameraLens(62, 0.3);
       infantryBattle.setPlayerVisible(true);
       const tabState = tabletCutscene.update(dt, camera, simTime);
       if (tabState.renderCabin) {
@@ -849,10 +865,6 @@ export function mountSignalZero(mount: HTMLElement, cb: EngineCallbacks): Signal
 
     // Active first-person combat camera + sniper bolt-cycle unscoping + detailed viewmodel
     camera.up.set(0, 1, 0);
-    if (camera.near !== 0.06) {
-      camera.near = 0.06;
-      camera.updateProjectionMatrix();
-    }
     const effAiming = aiming || touchAim;
     const sniperScoped = Boolean(
       effAiming && psNow && psNow.alive && psNow.role === 'sniper' && psNow.activeSlot === 'primary' && psNow.fireCd <= 0 && !psNow.reloading,
@@ -862,7 +874,7 @@ export function mountSignalZero(mount: HTMLElement, cb: EngineCallbacks): Signal
     );
     // Keep 3rd-person player body hidden during true FPS view
     infantryBattle.setPlayerVisible(false);
-    document.getElementById('infantrySniperScope')?.classList.toggle('hidden', !sniperScoped);
+    (hudEls.sniperScope ?? document.getElementById('infantrySniperScope'))?.classList.toggle('hidden', !sniperScoped);
     setFpCrosshairVisible(Boolean(psNow?.alive && !sniperScoped && !matchEnded));
 
     const isMoving = (Math.abs(fwd) > 0.05 || Math.abs(rgt) > 0.05) && Boolean(psNow?.alive);
@@ -872,8 +884,8 @@ export function mountSignalZero(mount: HTMLElement, cb: EngineCallbacks): Signal
     const headBobY = isMoving ? Math.abs(Math.sin(fpBobPhase)) * (sprinting ? 0.056 : 0.026) : Math.sin(fpBobPhase) * 0.005;
 
     const targetFov = sniperScoped ? (psNow?.adsFov ?? 18) : sniperCycling ? 54 : effAiming ? (psNow?.adsFov ?? 44) : sprinting ? 74 : 66;
-    camera.fov += (targetFov - camera.fov) * Math.min(1, dt * (sniperScoped ? 14 : 11));
-    camera.updateProjectionMatrix();
+    const nextFov = camera.fov + (targetFov - camera.fov) * Math.min(1, dt * (sniperScoped ? 14 : 11));
+    setCameraLens(nextFov, 0.06);
 
     const fwdX = -Math.sin(camYaw) * Math.cos(camPitch);
     const fwdY = Math.sin(camPitch);
@@ -1213,18 +1225,18 @@ export function mountSignalZero(mount: HTMLElement, cb: EngineCallbacks): Signal
     // Final viewmodel update for this frame (using current sprint blend after firing)
     placeViewmodel(fpSprintBlend);
 
-    if (simTime - lastHudAt >= 0.05 && psNow) {
+    if (simTime - lastHudAt >= 0.08 && psNow) {
       lastHudAt = simTime;
-      const aEl = document.getElementById('infHudAliveA');
-      const bEl = document.getElementById('infHudAliveB');
+      const aEl = hudEls.aliveA ?? (hudEls.aliveA = document.getElementById('infHudAliveA'));
+      const bEl = hudEls.aliveB ?? (hudEls.aliveB = document.getElementById('infHudAliveB'));
       if (aEl) aEl.textContent = String(st.aliveA);
       if (bEl) bEl.textContent = String(st.aliveB);
       const roleSpec = getInfantryRole(psNow.role);
-      const badge = document.getElementById('shRoleBadge');
-      const hpVal = document.getElementById('shHpVal');
-      const hpFill = document.getElementById('shHpFill');
-      const ammoVal = document.getElementById('shAmmoVal');
-      const killsVal = document.getElementById('shKillsVal');
+      const badge = hudEls.badge ?? (hudEls.badge = document.getElementById('shRoleBadge'));
+      const hpVal = hudEls.hpVal ?? (hudEls.hpVal = document.getElementById('shHpVal'));
+      const hpFill = hudEls.hpFill ?? (hudEls.hpFill = document.getElementById('shHpFill'));
+      const ammoVal = hudEls.ammoVal ?? (hudEls.ammoVal = document.getElementById('shAmmoVal'));
+      const killsVal = hudEls.killsVal ?? (hudEls.killsVal = document.getElementById('shKillsVal'));
       if (badge) badge.textContent = t(roleSpec.shortKey);
       if (hpVal) hpVal.textContent = psNow.alive ? String(Math.ceil(psNow.hp)) : '0';
       if (hpFill) hpFill.style.width = `${Math.max(0, Math.min(100, (psNow.hp / psNow.maxHp) * 100))}%`;
@@ -1234,10 +1246,10 @@ export function mountSignalZero(mount: HTMLElement, cb: EngineCallbacks): Signal
         else ammoVal.textContent = psNow.reloading ? t('hudInfantryReloading') : `${psNow.ammo} / ${psNow.maxAmmo}`;
       }
       if (killsVal) killsVal.textContent = String(psNow.kills);
-      const s1 = document.getElementById('shSlotPrimary');
-      const s2 = document.getElementById('shSlotPistol');
-      const s3 = document.getElementById('shSlotKnife');
-      const s4 = document.getElementById('shSlotMedkit');
+      const s1 = hudEls.s1 ?? (hudEls.s1 = document.getElementById('shSlotPrimary'));
+      const s2 = hudEls.s2 ?? (hudEls.s2 = document.getElementById('shSlotPistol'));
+      const s3 = hudEls.s3 ?? (hudEls.s3 = document.getElementById('shSlotKnife'));
+      const s4 = hudEls.s4 ?? (hudEls.s4 = document.getElementById('shSlotMedkit'));
       if (s1) { s1.textContent = `1 ${t(roleSpec.primaryNameKey)}`; s1.classList.toggle('active', psNow.activeSlot === 'primary'); }
       if (s2) { s2.textContent = `2 ${t('weaponPistol')}`; s2.classList.toggle('active', psNow.activeSlot === 'pistol'); }
       if (s3) { s3.textContent = `3 ${t('weaponKnife')}`; s3.classList.toggle('active', psNow.activeSlot === 'knife'); }
