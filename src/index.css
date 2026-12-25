@@ -433,6 +433,7 @@ html, body, #root {
   position: fixed; inset: 0; z-index: 45; display: flex; align-items: center; justify-content: center;
   padding: 20px; background: rgba(12, 14, 16, 0.84);
 }
+.role-overlay.modal-top { z-index: 70; }
 .role-panel, .small-modal {
   background: #181a1d; border: 1px solid #394048; border-top: 2px solid #e08e26; border-radius: 3px; padding: 22px 24px;
 }

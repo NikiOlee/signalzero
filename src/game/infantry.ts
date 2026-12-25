@@ -494,16 +494,69 @@ function makeBrushedMetalTex(): THREE.CanvasTexture | null {
   return tex;
 }
 
+function makeFabricTex(): THREE.CanvasTexture | null {
+  if (typeof document === 'undefined') return null;
+  const c = document.createElement('canvas');
+  c.width = 128;
+  c.height = 128;
+  const ctx = c.getContext('2d');
+  if (!ctx) return null;
+  ctx.fillStyle = '#e6e6e6';
+  ctx.fillRect(0, 0, 128, 128);
+  for (let y = 0; y < 128; y += 2) {
+    for (let x = 0; x < 128; x += 2) {
+      const twill = ((x + y) & 4) === 0 ? 10 : -8;
+      const grain = Math.sin(x * 12.9898 + y * 78.233) * 6;
+      const v = Math.max(185, Math.min(248, Math.round(224 + twill + grain)));
+      ctx.fillStyle = `rgb(${v},${v},${v})`;
+      ctx.fillRect(x, y, 2, 2);
+    }
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(3, 3);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function makeLeatherTex(): THREE.CanvasTexture | null {
+  if (typeof document === 'undefined') return null;
+  const c = document.createElement('canvas');
+  c.width = 128;
+  c.height = 128;
+  const ctx = c.getContext('2d');
+  if (!ctx) return null;
+  ctx.fillStyle = '#dcdcdc';
+  ctx.fillRect(0, 0, 128, 128);
+  for (let y = 0; y < 128; y += 3) {
+    for (let x = 0; x < 128; x += 3) {
+      const n = Math.sin(x * 23.14 + y * 17.71) * 14 + Math.cos((x - y) * 9.3) * 8;
+      const v = Math.max(175, Math.min(242, Math.round(212 + n)));
+      ctx.fillStyle = `rgb(${v},${v},${v})`;
+      ctx.fillRect(x, y, 3, 3);
+    }
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(2, 2);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
 export function createSoldierPalette(uniform: InfantryUniformSpec): SoldierMaterialPalette {
   const woodTex = makeWoodGrainTex();
   const metalTex = makeBrushedMetalTex();
-  const tunic = new THREE.MeshStandardMaterial({ color: uniform.tunicHex, roughness: 0.88, metalness: 0.03 });
-  const tunicDark = new THREE.MeshStandardMaterial({ color: darkenHex(uniform.tunicHex, 0.72), roughness: 0.9, metalness: 0.03 });
-  const pants = new THREE.MeshStandardMaterial({ color: uniform.pantsHex, roughness: 0.9, metalness: 0.02 });
+  const fabricTex = makeFabricTex();
+  const leatherTex = makeLeatherTex();
+  const tunic = new THREE.MeshStandardMaterial({ color: uniform.tunicHex, roughness: 0.9, metalness: 0.02, map: fabricTex });
+  const tunicDark = new THREE.MeshStandardMaterial({ color: darkenHex(uniform.tunicHex, 0.72), roughness: 0.92, metalness: 0.02, map: fabricTex });
+  const pants = new THREE.MeshStandardMaterial({ color: uniform.pantsHex, roughness: 0.92, metalness: 0.02, map: fabricTex });
   const helmet = new THREE.MeshStandardMaterial({ color: uniform.helmetHex, roughness: 0.44, metalness: 0.42, map: metalTex });
-  const webbing = new THREE.MeshStandardMaterial({ color: uniform.webbingHex, roughness: 0.84, metalness: 0.04 });
-  const leather = new THREE.MeshStandardMaterial({ color: '#3b281a', roughness: 0.6, metalness: 0.08 });
-  const boot = new THREE.MeshStandardMaterial({ color: uniform.bootHex, roughness: 0.56, metalness: 0.14 });
+  const webbing = new THREE.MeshStandardMaterial({ color: uniform.webbingHex, roughness: 0.86, metalness: 0.03, map: fabricTex });
+  const leather = new THREE.MeshStandardMaterial({ color: '#3b281a', roughness: 0.54, metalness: 0.1, map: leatherTex });
+  const boot = new THREE.MeshStandardMaterial({ color: uniform.bootHex, roughness: 0.48, metalness: 0.16, map: leatherTex });
   const rifle = new THREE.MeshStandardMaterial({ color: uniform.rifleHex, roughness: 0.28, metalness: 0.84, map: metalTex });
   const rifleDark = new THREE.MeshStandardMaterial({ color: '#1b1d21', roughness: 0.36, metalness: 0.78, map: metalTex });
   const brass = new THREE.MeshStandardMaterial({ color: '#c89e48', roughness: 0.26, metalness: 0.9 });
@@ -512,13 +565,13 @@ export function createSoldierPalette(uniform: InfantryUniformSpec): SoldierMater
   const bakelite = new THREE.MeshStandardMaterial({ color: '#8a3d1c', roughness: 0.42, metalness: 0.08 });
   const awpGreen = new THREE.MeshStandardMaterial({ color: '#4d6140', roughness: 0.64, metalness: 0.08 });
   const rubber = new THREE.MeshStandardMaterial({ color: '#17191c', roughness: 0.88, metalness: 0.04 });
-  const skin = new THREE.MeshStandardMaterial({ color: uniform.skinHex, roughness: 0.68, metalness: 0.02 });
+  const skin = new THREE.MeshStandardMaterial({ color: uniform.skinHex, roughness: 0.66, metalness: 0.02 });
   const hair = new THREE.MeshStandardMaterial({ color: '#2f241c', roughness: 0.9, metalness: 0.02 });
   const badge = new THREE.MeshStandardMaterial({ color: uniform.badgeHex, roughness: 0.52, metalness: 0.25 });
   const opticGlass = new THREE.MeshStandardMaterial({ color: '#14445c', roughness: 0.05, metalness: 0.96 });
   const medicWhite = new THREE.MeshStandardMaterial({ color: '#ece9df', roughness: 0.76, metalness: 0.04 });
   const medicRed = new THREE.MeshStandardMaterial({ color: '#b92626', roughness: 0.58, metalness: 0.08 });
-  const medicBag = new THREE.MeshStandardMaterial({ color: '#bfb79f', roughness: 0.86, metalness: 0.02 });
+  const medicBag = new THREE.MeshStandardMaterial({ color: '#bfb79f', roughness: 0.88, metalness: 0.02, map: fabricTex });
   const bladeSteel = new THREE.MeshStandardMaterial({ color: '#bcc4cc', roughness: 0.2, metalness: 0.92, map: metalTex });
   return {
     tunic,
@@ -547,6 +600,8 @@ export function createSoldierPalette(uniform: InfantryUniformSpec): SoldierMater
     dispose: () => {
       woodTex?.dispose();
       metalTex?.dispose();
+      fabricTex?.dispose();
+      leatherTex?.dispose();
       tunic.dispose();
       tunicDark.dispose();
       pants.dispose();
@@ -581,8 +636,13 @@ export interface SoldierSharedGeos {
   tunicSkirt: THREE.BufferGeometry;
   collar: THREE.BufferGeometry;
   shoulderPad: THREE.BufferGeometry;
+  epaulette: THREE.BufferGeometry;
+  lapel: THREE.BufferGeometry;
+  pocket: THREE.BufferGeometry;
+  placket: THREE.BufferGeometry;
   pelvis: THREE.BufferGeometry;
   pack: THREE.BufferGeometry;
+  bedroll: THREE.BufferGeometry;
   strap: THREE.BufferGeometry;
   belt: THREE.BufferGeometry;
   buckle: THREE.BufferGeometry;
@@ -602,6 +662,7 @@ export interface SoldierSharedGeos {
   brodieBand: THREE.BufferGeometry;
   stahlDome: THREE.BufferGeometry;
   stahlSkirt: THREE.BufferGeometry;
+  helmetInnerRim: THREE.BufferGeometry;
   chinStrap: THREE.BufferGeometry;
   // Limbs (lean anatomical tapers)
   upperArm: THREE.BufferGeometry;
@@ -609,6 +670,7 @@ export interface SoldierSharedGeos {
   foreArm: THREE.BufferGeometry;
   wristCuff: THREE.BufferGeometry;
   hand: THREE.BufferGeometry;
+  handFingers: THREE.BufferGeometry;
   thumb: THREE.BufferGeometry;
   thigh: THREE.BufferGeometry;
   kneeJoint: THREE.BufferGeometry;
@@ -617,6 +679,7 @@ export interface SoldierSharedGeos {
   bootAnkle: THREE.BufferGeometry;
   bootFoot: THREE.BufferGeometry;
   bootHeel: THREE.BufferGeometry;
+  bootSole: THREE.BufferGeometry;
   // Role gear
   medicDisc: THREE.BufferGeometry;
   crossBarH: THREE.BufferGeometry;
@@ -687,6 +750,31 @@ export function createSoldierSharedGeos(): SoldierSharedGeos {
   ];
   const chestGeo = track(new THREE.LatheGeometry(chestProfile, 14));
   chestGeo.scale(1.04, 1.0, 0.66);
+
+  // Sculpted anatomical thigh & shin profiles (muscular upper taper, slimmer knee/ankle)
+  const thighProfile = [
+    new THREE.Vector2(0.0, -0.215),
+    new THREE.Vector2(0.056, -0.21),
+    new THREE.Vector2(0.062, -0.11),
+    new THREE.Vector2(0.075, 0.02),
+    new THREE.Vector2(0.083, 0.13),
+    new THREE.Vector2(0.076, 0.21),
+    new THREE.Vector2(0.0, 0.215),
+  ];
+  const thighGeo = track(new THREE.LatheGeometry(thighProfile, 12));
+  thighGeo.scale(1.0, 1.0, 1.05);
+
+  const shinProfile = [
+    new THREE.Vector2(0.0, -0.21),
+    new THREE.Vector2(0.044, -0.205),
+    new THREE.Vector2(0.05, -0.1),
+    new THREE.Vector2(0.064, 0.06),
+    new THREE.Vector2(0.06, 0.15),
+    new THREE.Vector2(0.054, 0.2),
+    new THREE.Vector2(0.0, 0.205),
+  ];
+  const shinGeo = track(new THREE.LatheGeometry(shinProfile, 12));
+  shinGeo.scale(1.0, 1.0, 1.06);
 
   // Classic MG42 Bakelite/wood buttstock profile
   const stockShape = new THREE.Shape();
@@ -810,8 +898,13 @@ export function createSoldierSharedGeos(): SoldierSharedGeos {
     tunicSkirt: track(new THREE.CylinderGeometry(0.142, 0.175, 0.18, 12)),
     collar: track(new THREE.CylinderGeometry(0.068, 0.088, 0.065, 12)),
     shoulderPad: track(new THREE.SphereGeometry(0.072, 10, 8)),
+    epaulette: track(new THREE.BoxGeometry(0.092, 0.016, 0.046)),
+    lapel: track(new THREE.BoxGeometry(0.048, 0.085, 0.018)),
+    pocket: track(new THREE.BoxGeometry(0.082, 0.072, 0.022)),
+    placket: track(new THREE.BoxGeometry(0.028, 0.36, 0.016)),
     pelvis: track(new THREE.CapsuleGeometry(0.105, 0.11, 6, 10)),
     pack: track(new THREE.BoxGeometry(0.27, 0.31, 0.125)),
+    bedroll: track(new THREE.CylinderGeometry(0.052, 0.052, 0.31, 10)),
     strap: track(new THREE.BoxGeometry(0.044, 0.44, 0.022)),
     belt: track(new THREE.CylinderGeometry(0.152, 0.155, 0.052, 14)),
     buckle: track(new THREE.BoxGeometry(0.055, 0.05, 0.02)),
@@ -833,6 +926,7 @@ export function createSoldierSharedGeos(): SoldierSharedGeos {
     brodieBand: track(new THREE.TorusGeometry(0.128, 0.01, 6, 18)),
     stahlDome: track(new THREE.SphereGeometry(0.126, 16, 12, 0, Math.PI * 2, 0, Math.PI * 0.58)),
     stahlSkirt: track(new THREE.CylinderGeometry(0.125, 0.172, 0.105, 18, 1, true)),
+    helmetInnerRim: track(new THREE.TorusGeometry(0.132, 0.008, 6, 18)),
     chinStrap: track(new THREE.TorusGeometry(0.092, 0.008, 5, 14, Math.PI)),
 
     // Lean anatomical limbs
@@ -841,14 +935,16 @@ export function createSoldierSharedGeos(): SoldierSharedGeos {
     foreArm: track(new THREE.CapsuleGeometry(0.042, 0.185, 6, 10)),
     wristCuff: track(new THREE.CylinderGeometry(0.043, 0.039, 0.03, 10)),
     hand: track(new THREE.BoxGeometry(0.054, 0.088, 0.042)),
+    handFingers: track(new THREE.BoxGeometry(0.058, 0.036, 0.042)),
     thumb: track(new THREE.CapsuleGeometry(0.012, 0.03, 4, 6)),
-    thigh: track(new THREE.CapsuleGeometry(0.072, 0.28, 6, 10)),
+    thigh: thighGeo,
     kneeJoint: track(new THREE.SphereGeometry(0.06, 8, 8)),
-    shin: track(new THREE.CapsuleGeometry(0.054, 0.275, 6, 10)),
+    shin: shinGeo,
     puttee: track(new THREE.CylinderGeometry(0.056, 0.048, 0.14, 10)),
     bootAnkle: track(new THREE.CylinderGeometry(0.05, 0.054, 0.085, 10)),
     bootFoot: track(new THREE.CapsuleGeometry(0.048, 0.13, 6, 8)),
     bootHeel: track(new THREE.BoxGeometry(0.088, 0.038, 0.085)),
+    bootSole: track(new THREE.BoxGeometry(0.098, 0.018, 0.235)),
 
     // Medic insignias & satchel
     medicDisc: track(new THREE.CylinderGeometry(0.058, 0.058, 0.012, 14)),
@@ -1483,6 +1579,9 @@ export function buildSoldierMesh(
     const heel = new THREE.Mesh(geos.bootHeel, palette.boot);
     heel.position.set(0, -0.032, -0.015);
     foot.add(heel);
+    const sole = new THREE.Mesh(geos.bootSole, palette.rubber);
+    sole.position.set(0, -0.052, 0.052);
+    foot.add(sole);
 
     return { hip, knee, foot };
   };
@@ -1510,6 +1609,35 @@ export function buildSoldierMesh(
   const collar = new THREE.Mesh(geos.collar, palette.tunicDark);
   collar.position.set(0, 0.47, 0);
   chest.add(collar);
+
+  // Uniform tailoring: button placket, lapels, shoulder epaulettes & breast pockets
+  const zFront = role === 'sniper' ? 0.112 : role === 'mg' ? 0.128 : 0.122;
+  const placket = new THREE.Mesh(geos.placket, palette.tunicDark);
+  placket.position.set(0, 0.255, zFront - 0.002);
+  chest.add(placket);
+  for (const by of [0.16, 0.26, 0.36]) {
+    const btn = new THREE.Mesh(geos.boltKnob, palette.brass);
+    btn.scale.setScalar(0.36);
+    btn.position.set(0, by, zFront + 0.009);
+    chest.add(btn);
+  }
+  for (const sx of [-1, 1]) {
+    const lapel = new THREE.Mesh(geos.lapel, palette.tunicDark);
+    lapel.position.set(sx * 0.052, 0.425, zFront - 0.02);
+    lapel.rotation.set(-0.24, sx * 0.22, -sx * 0.42);
+    chest.add(lapel);
+    const ep = new THREE.Mesh(geos.epaulette, palette.tunicDark);
+    ep.position.set(sx * 0.145, 0.452, 0);
+    ep.rotation.z = -sx * 0.2;
+    chest.add(ep);
+    const pocket = new THREE.Mesh(geos.pocket, palette.tunicDark);
+    pocket.position.set(sx * 0.088, 0.305, zFront - 0.004);
+    chest.add(pocket);
+    const pBtn = new THREE.Mesh(geos.boltKnob, palette.brass);
+    pBtn.scale.setScalar(0.28);
+    pBtn.position.set(sx * 0.088, 0.32, zFront + 0.009);
+    chest.add(pBtn);
+  }
 
   // Cross webbing straps on chest
   for (const sx of [-1, 1]) {
@@ -1547,6 +1675,10 @@ export function buildSoldierMesh(
     const pack = new THREE.Mesh(geos.pack, palette.webbing);
     pack.position.set(0, 0.26, -0.175);
     chest.add(pack);
+    const bedroll = new THREE.Mesh(geos.bedroll, palette.tunicDark);
+    bedroll.rotation.z = Math.PI / 2;
+    bedroll.position.set(0, 0.435, -0.175);
+    chest.add(bedroll);
   }
 
   // 4) HEAD & NECK (realistic sculpted head + helmet)
@@ -1600,6 +1732,11 @@ export function buildSoldierMesh(
     band.rotation.x = Math.PI / 2;
     band.position.set(0, 0.165, -0.004);
     head.add(band);
+    const liner = new THREE.Mesh(geos.helmetInnerRim, palette.leather);
+    liner.rotation.x = Math.PI / 2;
+    liner.scale.set(0.96, 1.02, 1.0);
+    liner.position.set(0, 0.149, -0.004);
+    head.add(liner);
   } else {
     const dome = new THREE.Mesh(geos.stahlDome, palette.helmet);
     dome.scale.set(1.03, 0.96, 1.1);
@@ -1609,6 +1746,17 @@ export function buildSoldierMesh(
     skirt.position.set(0, 0.116, -0.028);
     skirt.rotation.x = 0.2;
     head.add(skirt);
+    const rim = new THREE.Mesh(geos.helmetInnerRim, palette.leather);
+    rim.rotation.x = Math.PI / 2;
+    rim.scale.set(0.97, 1.05, 1.0);
+    rim.position.set(0, 0.132, -0.01);
+    head.add(rim);
+    for (const sx of [-1, 1]) {
+      const rivet = new THREE.Mesh(geos.boltKnob, palette.rifleDark);
+      rivet.scale.setScalar(0.32);
+      rivet.position.set(sx * 0.126, 0.132, 0.02);
+      head.add(rivet);
+    }
   }
 
   const chinStrap = new THREE.Mesh(geos.chinStrap, palette.leather);
@@ -1689,6 +1837,11 @@ export function buildSoldierMesh(
     const palm = new THREE.Mesh(geos.hand, palette.skin);
     palm.position.set(0, -0.025, 0.01);
     hand.add(palm);
+
+    const fingers = new THREE.Mesh(geos.handFingers, palette.skin);
+    fingers.position.set(0, -0.042, 0.032);
+    fingers.rotation.x = 0.48;
+    hand.add(fingers);
 
     const thumb = new THREE.Mesh(geos.thumb, palette.skin);
     thumb.rotation.z = -side * 0.48;
@@ -1803,9 +1956,78 @@ export function buildSoldierMesh(
   return rig;
 }
 
+/* ---------------- Zero-Allocation Analytical 2-Bone Arm IK ---------------- */
+
+const _ikDown = new THREE.Vector3(0, -1, 0);
+const _ikToTarget = new THREE.Vector3();
+const _ikDir = new THREE.Vector3();
+const _ikBend = new THREE.Vector3();
+const _ikUpperDir = new THREE.Vector3();
+const _ikElbowPos = new THREE.Vector3();
+const _ikForeDir = new THREE.Vector3();
+const _ikForeLocal = new THREE.Vector3();
+const _ikQUpper = new THREE.Quaternion();
+const _ikQInv = new THREE.Quaternion();
+const _ikQElbow = new THREE.Quaternion();
+const _ikLeftTarget = new THREE.Vector3();
+const _ikRightTarget = new THREE.Vector3();
+const _ikLeftPole = new THREE.Vector3();
+const _ikRightPole = new THREE.Vector3();
+
+function solveArmIK(
+  shoulder: THREE.Group,
+  elbow: THREE.Group,
+  hand: THREE.Group,
+  targetInChest: THREE.Vector3,
+  poleDir: THREE.Vector3,
+  L1 = 0.285,
+  L2 = 0.285,
+): void {
+  _ikToTarget.subVectors(targetInChest, shoulder.position);
+  const rawDist = _ikToTarget.length();
+  if (rawDist < 1e-4) return;
+  const maxReach = L1 + L2 - 0.004;
+  const minReach = Math.abs(L1 - L2) + 0.004;
+  const d = Math.min(maxReach, Math.max(minReach, rawDist));
+  _ikDir.copy(_ikToTarget).multiplyScalar(1 / rawDist);
+
+  // Project pole vector perpendicular to shoulder->target direction
+  _ikBend.copy(poleDir).addScaledVector(_ikDir, -poleDir.dot(_ikDir));
+  if (_ikBend.lengthSq() < 1e-6) {
+    _ikBend.set(shoulder.position.x < 0 ? -1 : 1, -0.5, 0).addScaledVector(_ikDir, -0.0);
+  }
+  _ikBend.normalize();
+
+  const cosAlpha = Math.max(-1, Math.min(1, (L1 * L1 + d * d - L2 * L2) / (2 * L1 * d)));
+  const sinAlpha = Math.sqrt(Math.max(0, 1 - cosAlpha * cosAlpha));
+
+  _ikUpperDir.copy(_ikDir).multiplyScalar(cosAlpha).addScaledVector(_ikBend, sinAlpha).normalize();
+  _ikElbowPos.copy(shoulder.position).addScaledVector(_ikUpperDir, L1);
+  _ikForeDir.subVectors(targetInChest, _ikElbowPos);
+  if (_ikForeDir.lengthSq() < 1e-6) return;
+  _ikForeDir.normalize();
+
+  _ikQUpper.setFromUnitVectors(_ikDown, _ikUpperDir);
+  shoulder.quaternion.copy(_ikQUpper);
+
+  _ikQInv.copy(_ikQUpper).invert();
+  _ikForeLocal.copy(_ikForeDir).applyQuaternion(_ikQInv).normalize();
+  _ikQElbow.setFromUnitVectors(_ikDown, _ikForeLocal);
+  elbow.quaternion.copy(_ikQElbow);
+
+  hand.rotation.set(0.18, 0, 0);
+}
+
+function weaponPointToChest(rig: SoldierRig, lx: number, ly: number, lz: number, out: THREE.Vector3): THREE.Vector3 {
+  out.set(lx, ly, lz);
+  out.applyEuler(rig.riflePivot.rotation);
+  out.add(rig.riflePivot.position);
+  return out;
+}
+
 /**
  * Smoothly animates all 12+ skeletal joints for walk, sprint, aim, shoot recoil,
- * reload, knife slash, idle breathing, and articulated death collapse.
+ * reload, knife slash, idle breathing, prone sniper posture, and articulated death collapse.
  */
 export function updateSoldierSkeleton(rig: SoldierRig, a: SoldierAnimParams): void {
   const j = rig.joints;
@@ -1832,28 +2054,32 @@ export function updateSoldierSkeleton(rig: SoldierRig, a: SoldierAnimParams): vo
     return;
   }
 
-  // Articulated prone sniper posture (lying flat on belly, elbows braced forward, aiming level down optic)
+  // Articulated prone sniper posture (lying flat on belly, elbows braced onto dirt via 2-bone IK gripping exact AWP chassis)
   const prone = Math.min(1, Math.max(0, a.prone ?? 0));
   if (prone > 0.01) {
     const breath = Math.sin(a.idleTime * 1.45) * 0.007;
-    j.pelvis.position.set(0, 0.21 + breath * 0.5, -0.18);
+    j.pelvis.position.set(0, 0.21 + breath * 0.5, -0.22);
     j.pelvis.rotation.set(1.52 * prone, 0, 0);
     j.chest.rotation.set(-0.36 * prone + breath * 0.6, 0, 0);
-    j.head.rotation.set(-1.12 * prone - a.recoil * 0.04, 0, -0.06);
+    j.head.rotation.set(-1.14 * prone - a.recoil * 0.04, 0.06, 0.04);
     rig.leftLeg.rotation.set(-0.08, 0, -0.16);
     rig.rightLeg.rotation.set(-0.04, 0, 0.18);
     j.leftKnee.rotation.set(0.18, 0, 0);
     j.rightKnee.rotation.set(0.12, 0, 0);
     j.leftFoot.rotation.set(0.55, 0, 0);
     j.rightFoot.rotation.set(0.52, 0, 0);
-    j.leftShoulder.rotation.set(-0.32, 0.35, 0.18);
-    j.leftElbow.rotation.set(-1.18, 0, 0);
-    j.leftHand.rotation.set(0.18, 0.1, 0);
-    j.rightShoulder.rotation.set(-0.28, -0.22, -0.14);
-    j.rightElbow.rotation.set(-1.26, 0, 0);
-    j.rightHand.rotation.set(0.15, 0, 0);
-    rig.riflePivot.position.set(0.06, 0.34, 0.28 - a.recoil * 0.04);
-    rig.riflePivot.rotation.set(-1.16 - a.recoil * 0.08, 0, 0);
+
+    // Horizontal AWP barrel with bipod feet resting cleanly near ground level (y ≈ 0.03)
+    rig.riflePivot.position.set(0.095, 0.42, 0.145 - a.recoil * 0.035);
+    rig.riflePivot.rotation.set(-1.16 - a.recoil * 0.06, 0, 0);
+
+    // Exact AWP grip coordinates mapped into chest local space (positive Z poles push elbows down onto the dirt!)
+    weaponPointToChest(rig, 0, -0.036, -0.035, _ikRightTarget);
+    weaponPointToChest(rig, 0, -0.01, 0.25, _ikLeftTarget);
+    _ikRightPole.set(0.78, -0.15, 0.65);
+    _ikLeftPole.set(-0.78, -0.15, 0.65);
+    solveArmIK(j.rightShoulder, j.rightElbow, j.rightHand, _ikRightTarget, _ikRightPole);
+    solveArmIK(j.leftShoulder, j.leftElbow, j.leftHand, _ikLeftTarget, _ikLeftPole);
     return;
   }
 
@@ -1875,18 +2101,20 @@ export function updateSoldierSkeleton(rig: SoldierRig, a: SoldierAnimParams): vo
   j.pelvis.position.set(0, rig.baseY - crouchDrop + bob + breath * (1 - moveClamp * 0.6), 0);
   j.pelvis.rotation.set(effCrouch * 0.08, s * 0.08 * moveClamp * (1 - effCrouch * 0.5), c * 0.028 * moveClamp);
 
-  // Chest forward lean, cover hunch, peek extension & healing bow
+  // Positive chest Y twist brings the left shoulder slightly forward (natural right-handed bladed rifle stance)
+  const useMedkit = healing > 0.12 || rig.medkitGroup.visible;
+  const aimTwist = rig.pistolGroup.visible ? 0.08 : rig.role === 'mg' ? 0.3 : 0.32;
   const coverLean = effCrouch * 0.28 + peek * 0.14 + healing * 0.22;
-  const leanX = (a.sprint ? 0.24 : 0.07) * moveClamp + (a.aiming ? 0.05 : 0) + coverLean - a.recoil * 0.09;
-  const twistY = -s * 0.11 * moveClamp * (1 - effCrouch * 0.5) + (a.aiming ? -0.18 : -0.06) * (1 - healing);
+  const leanX = (a.sprint ? 0.24 : 0.07) * moveClamp + (a.aiming ? 0.04 : 0) + coverLean - a.recoil * 0.09;
+  const twistY = -s * 0.11 * moveClamp * (1 - effCrouch * 0.5) + (a.aiming ? aimTwist : 0.14) * (useMedkit ? 0.15 : 1);
   j.chest.rotation.set(leanX + breath * 1.4, twistY, -c * 0.022 * moveClamp);
 
   // Head counter-stabilization, cheek weld & downward gaze when healing
   const headDown = healing > 0.05 ? healing * 0.32 : 0;
   j.head.rotation.set(
-    -leanX * 0.65 + (a.aiming ? 0.08 : Math.sin(a.idleTime * 0.9) * 0.025) - a.recoil * 0.05 + headDown,
-    -twistY * 0.72 + (a.aiming ? 0.16 : 0) * (1 - healing),
-    a.aiming ? -0.09 * (1 - healing) : 0,
+    -leanX * 0.65 + (a.aiming ? 0.06 : Math.sin(a.idleTime * 0.9) * 0.025) - a.recoil * 0.05 + headDown,
+    -twistY * 0.88,
+    a.aiming && !useMedkit ? -0.07 : 0,
   );
 
   // Legs: hip stride blended cleanly with kneeling/crouching behind trench cover
@@ -1903,29 +2131,9 @@ export function updateSoldierSkeleton(rig: SoldierRig, a: SoldierAnimParams): vo
   j.leftFoot.rotation.x = (-lHip * 0.42 - j.leftKnee.rotation.x * 0.32) * Math.max(moveClamp, effCrouch);
   j.rightFoot.rotation.x = (-rHip * 0.42 - j.rightKnee.rotation.x * 0.32) * Math.max(moveClamp, effCrouch);
 
-  // Arms & hands: natural weapon hold, healing/bandaging motion, reload, knife slash, cover tuck & peek firing
+  // Arms & hands: exact 2-bone IK onto real weapon grips (knife slash keeps dynamic swing)
   const recoilKick = a.recoil * 0.2;
-  if (healing > 0.12) {
-    const work = Math.sin(a.idleTime * 6.5) * 0.14 * healing;
-    const workAlt = Math.cos(a.idleTime * 6.5) * 0.12 * healing;
-    j.leftShoulder.rotation.set(-1.18 + work, 0.55, 0.18);
-    j.leftElbow.rotation.set(-0.78 - workAlt, 0, 0);
-    j.leftHand.rotation.set(0.25 + work, 0.2, 0);
-    j.rightShoulder.rotation.set(-1.12 - work, -0.45, -0.18);
-    j.rightElbow.rotation.set(-0.84 + workAlt, 0, 0);
-    j.rightHand.rotation.set(0.22 - work, -0.15, 0);
-    rig.riflePivot.position.set(0.06, 0.21 + work * 0.12, 0.29);
-    rig.riflePivot.rotation.set(0.12 + work * 0.3, 0.08, -0.06);
-  } else if (a.reloading) {
-    j.leftShoulder.rotation.set(-0.68, 0.58, 0.16);
-    j.leftElbow.rotation.set(-1.35 + Math.sin(a.idleTime * 6) * 0.14, 0, 0);
-    j.leftHand.rotation.set(0.25, 0.1, 0);
-    j.rightShoulder.rotation.set(-0.62, -0.24, -0.08);
-    j.rightElbow.rotation.set(-0.98, 0, 0);
-    j.rightHand.rotation.set(0.15, 0, 0);
-    rig.riflePivot.position.set(0.15, 0.21, 0.2);
-    rig.riflePivot.rotation.set(0.24, 0.28, -0.28);
-  } else if (a.knifeSwing > 0.01) {
+  if (a.knifeSwing > 0.01) {
     const slash = Math.sin(a.knifeSwing * Math.PI);
     j.rightShoulder.rotation.set(-1.1 - slash * 0.45, -0.3 + slash * 0.85, -0.2);
     j.rightElbow.rotation.set(-0.55 - slash * 0.35, 0, 0);
@@ -1935,40 +2143,104 @@ export function updateSoldierSkeleton(rig: SoldierRig, a: SoldierAnimParams): vo
     j.leftHand.rotation.set(0, 0, 0);
     rig.riflePivot.position.set(0.18, 0.26, 0.24);
     rig.riflePivot.rotation.set(-0.18, -0.05 + slash * 0.95, 0.22 * slash);
+    return;
+  }
+
+  _ikRightPole.set(0.55, -0.75, -0.35);
+  _ikLeftPole.set(-0.55, -0.75, -0.35);
+
+  if (healing > 0.12) {
+    const work = Math.sin(a.idleTime * 6.5) * 0.025 * healing;
+    rig.riflePivot.position.set(0.0, 0.22 + work * 0.6, 0.18);
+    rig.riflePivot.rotation.set(0.1 + work * 3.0, 0, 0);
+    if (rig.medkitGroup.visible) {
+      weaponPointToChest(rig, 0.112, 0.03, 0.2, _ikRightTarget);
+      weaponPointToChest(rig, -0.112, 0.03, 0.2, _ikLeftTarget);
+    } else {
+      _ikRightTarget.set(0.09, 0.24 + work, 0.36);
+      _ikLeftTarget.set(-0.09, 0.24 - work, 0.36);
+    }
+    solveArmIK(j.rightShoulder, j.rightElbow, j.rightHand, _ikRightTarget, _ikRightPole);
+    solveArmIK(j.leftShoulder, j.leftElbow, j.leftHand, _ikLeftTarget, _ikLeftPole);
+    return;
+  }
+
+  // Position weapon pivot cleanly for each slot & state
+  if (rig.medkitGroup.visible) {
+    rig.riflePivot.position.set(0.0, 0.24, 0.16);
+    rig.riflePivot.rotation.set(0.08, -0.04, 0);
+    weaponPointToChest(rig, 0.112, 0.03, 0.2, _ikRightTarget);
+    weaponPointToChest(rig, -0.112, 0.03, 0.2, _ikLeftTarget);
+  } else if (rig.pistolGroup.visible) {
+    rig.riflePivot.position.set(0.11, 0.315 - recoilKick * 0.05, 0.26 - recoilKick * 0.16);
+    rig.riflePivot.rotation.set(-recoilKick * 0.45, -0.08, 0);
+    weaponPointToChest(rig, 0, -0.04, 0.132, _ikRightTarget);
+    weaponPointToChest(rig, -0.028, -0.044, 0.138, _ikLeftTarget);
   } else if (a.sprint && moveClamp > 0.4) {
-    j.leftShoulder.rotation.set(-0.82 + s * 0.12, 0.62, 0.14);
-    j.leftElbow.rotation.set(-1.18, 0, 0);
-    j.leftHand.rotation.set(0.12, 0.2, 0);
-    j.rightShoulder.rotation.set(-0.68 - s * 0.12, -0.25, -0.1);
-    j.rightElbow.rotation.set(-1.02, 0, 0);
-    j.rightHand.rotation.set(0.1, -0.1, 0);
-    rig.riflePivot.position.set(0.1, 0.2, 0.21);
-    rig.riflePivot.rotation.set(-0.12 + s * 0.04, 0.56, -0.22);
+    rig.riflePivot.position.set(0.11, 0.23, 0.14);
+    rig.riflePivot.rotation.set(0.06 + s * 0.04, -0.68, -0.16);
+    if (rig.role === 'mg') {
+      weaponPointToChest(rig, 0, -0.048, 0.072, _ikRightTarget);
+      weaponPointToChest(rig, -0.032, 0.015, 0.34, _ikLeftTarget);
+    } else if (rig.role === 'sniper') {
+      weaponPointToChest(rig, 0, -0.036, -0.035, _ikRightTarget);
+      weaponPointToChest(rig, 0, -0.008, 0.3, _ikLeftTarget);
+    } else {
+      weaponPointToChest(rig, 0, -0.052, 0.028, _ikRightTarget);
+      weaponPointToChest(rig, 0, 0.012, 0.31, _ikLeftTarget);
+    }
   } else if (effCrouch > 0.55 && !a.aiming) {
     // Low tucked rifle pose while sheltering behind trench parapet
-    j.leftShoulder.rotation.set(-0.78, 0.62, 0.16);
-    j.leftElbow.rotation.set(-1.26, 0, 0);
-    j.leftHand.rotation.set(0.1, 0.2, 0);
-    j.rightShoulder.rotation.set(-0.66, -0.26, -0.12);
-    j.rightElbow.rotation.set(-1.18, 0, 0);
-    j.rightHand.rotation.set(0.08, 0, 0);
-    rig.riflePivot.position.set(0.11, 0.2, 0.18);
-    rig.riflePivot.rotation.set(0.28, 0.42, -0.24);
+    rig.riflePivot.position.set(0.115, 0.22, 0.15);
+    rig.riflePivot.rotation.set(0.24, -0.52, -0.18);
+    if (rig.role === 'mg') {
+      weaponPointToChest(rig, 0, -0.048, 0.072, _ikRightTarget);
+      weaponPointToChest(rig, -0.032, 0.015, 0.34, _ikLeftTarget);
+    } else if (rig.role === 'sniper') {
+      weaponPointToChest(rig, 0, -0.036, -0.035, _ikRightTarget);
+      weaponPointToChest(rig, 0, -0.008, 0.3, _ikLeftTarget);
+    } else {
+      weaponPointToChest(rig, 0, -0.052, 0.028, _ikRightTarget);
+      weaponPointToChest(rig, 0, 0.012, 0.31, _ikLeftTarget);
+    }
   } else {
-    const aimLift = (a.aiming ? -0.12 : 0.0) - peek * 0.06;
-    j.leftShoulder.rotation.set(-1.12 - recoilKick * 0.65 - peek * 0.08, 0.62, 0.12);
-    j.leftElbow.rotation.set(-0.85 + recoilKick * 0.35, 0, 0);
-    j.leftHand.rotation.set(0.1, 0.18, 0);
-    j.rightShoulder.rotation.set(-0.92 - recoilKick * 0.72 - peek * 0.08, -0.18, -0.1);
-    j.rightElbow.rotation.set(-1.08 + recoilKick * 0.42, 0, 0);
-    j.rightHand.rotation.set(0.08, 0, 0);
-    rig.riflePivot.position.set(
-      0.135,
-      0.265 + (a.aiming ? 0.035 : 0) + peek * 0.055,
-      0.22 + peek * 0.08 - recoilKick * 0.28,
-    );
-    rig.riflePivot.rotation.set(aimLift * 0.2 - recoilKick * 0.45, -0.04, 0);
+    // Natural combat / main-menu showcase hold (chest twistY cancels pivot rotY so muzzle aims straight forward!)
+    const aimLift = (a.aiming ? -0.04 : 0.08) - peek * 0.04;
+    if (rig.role === 'mg') {
+      rig.riflePivot.position.set(0.145, 0.265 + peek * 0.05, 0.1 - recoilKick * 0.2);
+      rig.riflePivot.rotation.set(aimLift - recoilKick * 0.38, -0.34, 0);
+      weaponPointToChest(rig, 0, -0.048, 0.072, _ikRightTarget);
+      if (a.reloading) {
+        const bobMag = Math.sin(a.idleTime * 6) * 0.028;
+        weaponPointToChest(rig, 0.068, -0.01 + bobMag, 0.27, _ikLeftTarget);
+      } else {
+        weaponPointToChest(rig, -0.032, 0.015, 0.36, _ikLeftTarget);
+      }
+    } else if (rig.role === 'sniper') {
+      rig.riflePivot.position.set(0.125, 0.3 + peek * 0.05, 0.17 - recoilKick * 0.22);
+      rig.riflePivot.rotation.set(aimLift - recoilKick * 0.45, -0.32, 0);
+      weaponPointToChest(rig, 0, -0.036, -0.035, _ikRightTarget);
+      if (a.reloading) {
+        const bobMag = Math.sin(a.idleTime * 6) * 0.032;
+        weaponPointToChest(rig, 0, -0.095 + bobMag, 0.175, _ikLeftTarget);
+      } else {
+        weaponPointToChest(rig, 0, -0.008, 0.3, _ikLeftTarget);
+      }
+    } else {
+      rig.riflePivot.position.set(0.125, 0.3 + peek * 0.05, 0.17 - recoilKick * 0.22);
+      rig.riflePivot.rotation.set(aimLift - recoilKick * 0.45, -0.32, 0);
+      weaponPointToChest(rig, 0, -0.052, 0.028, _ikRightTarget);
+      if (a.reloading) {
+        const bobMag = Math.sin(a.idleTime * 6) * 0.034;
+        weaponPointToChest(rig, 0, -0.125 + bobMag, 0.185, _ikLeftTarget);
+      } else {
+        weaponPointToChest(rig, 0, 0.012, 0.31, _ikLeftTarget);
+      }
+    }
   }
+
+  solveArmIK(j.rightShoulder, j.rightElbow, j.rightHand, _ikRightTarget, _ikRightPole);
+  solveArmIK(j.leftShoulder, j.leftElbow, j.leftHand, _ikLeftTarget, _ikLeftPole);
 }
 
 /* ---------------- First-Person Weapon Viewmodel ---------------- */

@@ -432,7 +432,7 @@ export function App() {
       )}
 
       {modal === 'settings' && (
-        <div className="role-overlay" onClick={closeModal}>
+        <div className="role-overlay modal-top" onClick={closeModal}>
           <div className="tactical-modal" onClick={(e) => e.stopPropagation()}>
             <div className="tm-head">
               <h2>{t('settingsTitle')}</h2>
@@ -583,7 +583,7 @@ export function App() {
       )}
 
       {modal === 'rules' && (
-        <div className="role-overlay" onClick={closeModal}>
+        <div className="role-overlay modal-top" onClick={closeModal}>
           <div className="tactical-modal" onClick={(e) => e.stopPropagation()}>
             <h2>{t('rulesTitle')}</h2>
             <div className="info-lines">
@@ -600,7 +600,7 @@ export function App() {
       )}
 
       {modal === 'controls' && (
-        <div className="role-overlay" onClick={closeModal}>
+        <div className="role-overlay modal-top" onClick={closeModal}>
           <div className="tactical-modal" onClick={(e) => e.stopPropagation()}>
             <h2>{t('controlsTitle')}</h2>
             <div className="setting-inline ctrl-mode-row">
@@ -646,7 +646,7 @@ export function App() {
       )}
 
       {modal === 'about' && (
-        <div className="role-overlay" onClick={closeModal}>
+        <div className="role-overlay modal-top" onClick={closeModal}>
           <div className="tactical-modal" onClick={(e) => e.stopPropagation()}>
             <h2>{t('aboutTitle')}</h2>
             <div className="info-lines">
@@ -662,7 +662,7 @@ export function App() {
       )}
 
       {modal === 'owner' && (
-        <div className="role-overlay" onClick={closeModal}>
+        <div className="role-overlay modal-top" onClick={closeModal}>
           <div className="tactical-modal owner-modal" onClick={(e) => e.stopPropagation()}>
             <h2>{t('ownerTitle')}</h2>
             <p className="role-sub">{t('ownerSub')}</p>
@@ -944,7 +944,7 @@ export function App() {
 
       {toast && <div className="toast">{toast}</div>}
 
-      {screen === 'pause' && (
+      {screen === 'pause' && !modal && (
         <div className="role-overlay">
           <div className="small-modal">
             <h2>{t('pauseTitle')}</h2>
